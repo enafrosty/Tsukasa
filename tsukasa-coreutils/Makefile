@@ -41,15 +41,20 @@ TSH_OBJS = src/tsh/main.o \
            src/tsh/parser.o \
            src/tsh/builtins.o \
            src/tsh/exec.o \
-           src/tsh/history.o
+           src/tsh/history.o \
+           src/tsh/util.o \
+           src/tsh/vars.o \
+           src/tsh/expand.o \
+           src/tsh/jobs.o
 
 UTILS = ls cat mkdir rm cp mv touch head tail wc grep sort uniq cut \
         sysfetch ps kill free uname date poweroff reboot \
         net ping telnet fetch vterm
 BIN_DIR = bin
 TSH_BIN = $(BIN_DIR)/tsh.elf
+TSH_TEST_BIN = $(BIN_DIR)/test_tsh.elf
 UTIL_BINS = $(patsubst %,$(BIN_DIR)/%.elf,$(UTILS))
-ALL_BINS = $(TSH_BIN) $(UTIL_BINS)
+ALL_BINS = $(TSH_BIN) $(TSH_TEST_BIN) $(UTIL_BINS)
 
 .PHONY: all clean check
 
@@ -58,6 +63,14 @@ all: $(ALL_BINS)
 $(TSH_BIN): $(CRT0) $(TSH_OBJS) $(LIBC_A)
 	@mkdir -p $(BIN_DIR)
 	$(LD) $(LDFLAGS) -o $@ $(CRT0) $(TSH_OBJS) $(LIBC_A)
+
+$(TSH_TEST_BIN): $(CRT0) tests/test_tsh.o $(LIBC_A)
+	@mkdir -p $(BIN_DIR)
+	$(LD) $(LDFLAGS) -o $@ $(CRT0) tests/test_tsh.o $(LIBC_A)
+
+tests/%.o: tests/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 define BUILD_UTIL
 $$(BIN_DIR)/$(1).elf: src/$(1)/$(1).o $$(CRT0) $$(LIBC_A)

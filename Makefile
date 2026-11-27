@@ -436,6 +436,7 @@ $(INITRD_IMG): apps limine-artifacts bootblob.bin $(LZ4PACK)
 	cp vanilla/bin/test_compositor.elf $(INITRD_BIN)/TESTCOMP.ELF
 	cp vanilla/bin/test_typography.elf $(INITRD_BIN)/TESTTYPO.ELF
 	cp vanilla/bin/test_shell.elf $(INITRD_BIN)/TSHELL.ELF
+	cp tsukasa-coreutils/bin/test_tsh.elf $(INITRD_BIN)/TESTTSH.ELF
 	cp assets/themes/*.ini $(INITRD_DIR)/etc/vanilla/themes/
 	cp assets/cursors/*.argb $(INITRD_DIR)/usr/share/vanilla/cursors/
 	cp vanilla/icons/builtin/*.VCO $(INITRD_DIR)/usr/share/vanilla/icons/

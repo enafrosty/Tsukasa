@@ -1,5 +1,5 @@
 /*
- * Project Tsukasa — tsh Command Line Parser Header
+ * Project Tsukasa - tsh Command Line Parser Header
  *
  * Copyright (C) 2025-2026 frosty (@enafrosty) and Project Tsukasa contributors.
  *
@@ -17,26 +17,18 @@
 #ifndef _TSH_PARSER_H
 #define _TSH_PARSER_H
 
-#include <stddef.h>
+#include "shell.h"
 
-typedef struct tsh_redir {
-    char *infile;
-    char *outfile;
-    int append;
-} tsh_redir_t;
+/*
+ * Parse a complete or partial shell program string into an AST.
+ * Returns:
+ *   0  on success (*out may be NULL if input had only whitespace/comments)
+ *   1  if input is incomplete and needs continuation lines
+ *  -1  on syntax error
+ */
+int parser_parse_program(const char *src, tsh_node_t **out, int *incomplete);
 
-typedef struct tsh_cmd {
-    char **argv;
-    int argc;
-    tsh_redir_t redir;
-} tsh_cmd_t;
-
-typedef struct tsh_pipeline {
-    tsh_cmd_t *cmds;
-    int count;
-} tsh_pipeline_t;
-
-int parser_parse_line(const char *line, tsh_pipeline_t *pipeline);
-void parser_free_pipeline(tsh_pipeline_t *pipeline);
+tsh_node_t *parser_node_ref(tsh_node_t *node);
+void parser_node_unref(tsh_node_t *node);
 
 #endif /* _TSH_PARSER_H */
