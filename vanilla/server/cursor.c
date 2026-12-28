@@ -273,12 +273,8 @@ static void cursor_init_fallback(int i)
         g_cursors[i].hotspot_y = 7;
         break;
     default:
-        g_cursors[i].pixels = (uint32_t *)s_fallback_arrow;
-        g_cursors[i].width = 16;
-        g_cursors[i].height = 16;
-        g_cursors[i].hotspot_x = 0;
-        g_cursors[i].hotspot_y = 0;
-        break;
+        /* Every valid shape has a case above. CURSOR_COUNT has no slot. */
+        return;
     }
 }
 
