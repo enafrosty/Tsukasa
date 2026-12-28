@@ -24,7 +24,7 @@
 static int head_fd(int fd, const char *name, long lines)
 {
     char buf[4096];
-    ssize_t n;
+    ssize_t n = 0;
     long count = 0;
 
     while (count < lines && (n = read(fd, buf, sizeof(buf))) > 0) {
