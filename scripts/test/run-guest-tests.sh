@@ -61,11 +61,16 @@ set -e
 # Display test lines collected during boot
 grep -a -E '^\[TEST\]|^\[testdrv\]' "$LOG" || true
 
-if [ "$QEMU_RC" -eq 124 ]; then
-    echo "ERROR: QEMU timed out after ${TIMEOUT}s - guest hung or did not shut down" >&2
+if [ "$QEMU_RC" -ne 0 ]; then
+    if [ "$QEMU_RC" -eq 124 ]; then
+        echo "ERROR: QEMU timed out after ${TIMEOUT}s - guest hung or did not shut down" >&2
+    else
+        echo "ERROR: QEMU exited with status ${QEMU_RC}" >&2
+    fi
     exit 1
 fi
 
-if [ "$QEMU_RC" -ne 0 ]; then
-    echo "WARNING: QEMU exited with status ${QEMU_RC}" >&2
+if ! bash "${SCRIPT_DIR}/summarize.sh" "$LOG"; then
+    echo "ERROR: guest test results are incomplete or contain failures" >&2
+    exit 1
 fi
