@@ -22,6 +22,7 @@
 #define TSK_WIFSIGNALED(status) (((status) & 0x7f) != 0 && ((status) & 0x7f) != 0x7f)
 #define TSK_WTERMSIG(status)    ((status) & 0x7f)
 #define TSK_SIGSEGV             11
+#define TSK_EINTR_RC             (-4)
 #define TSK_EINVAL_RC           (-22)
 
 struct test_spawn_request {
@@ -253,24 +254,25 @@ static inline long sys_ticks(void)
 static int wait_for_pid(long pid, int *wstatus_out)
 {
     int status = 0;
-    for (int fast = 0; fast < 64; fast++) {
+    long last_ret = 0;
+    for (int attempt = 0; attempt < 64 + 3000; attempt++) {
         long ret = sys_wait4(pid, &status, 1 /* WNOHANG */);
+        last_ret = ret;
         if (ret == pid) {
             if (wstatus_out)
                 *wstatus_out = status;
             return 0;
         }
-        sched_yield();
-    }
-    for (int wait_loop = 0; wait_loop < 3000; wait_loop++) {
-        long ret = sys_wait4(pid, &status, 1 /* WNOHANG */);
-        if (ret == pid) {
-            if (wstatus_out)
-                *wstatus_out = status;
-            return 0;
+        if (ret < 0 && ret != TSK_EINTR_RC) {
+            dprintf(1, "[testdrv] wait4 failed pid=%ld ret=%ld\n", pid, ret);
+            return -1;
         }
-        (void)sys_nanosleep(10);
+        if (attempt < 64)
+            sched_yield();
+        else
+            (void)sys_nanosleep(10);
     }
+    dprintf(1, "[testdrv] wait4 timed out pid=%ld ret=%ld\n", pid, last_ret);
     return -1;
 }
 
@@ -311,7 +313,7 @@ static void test_spawn_argv(void)
         return;
     }
     if (rc == -2) {
-        dprintf(1, "[TEST] spawn_argv FAIL: wait timeout (pid=%ld)\n", detail);
+        dprintf(1, "[TEST] spawn_argv FAIL: wait failed (pid=%ld)\n", detail);
         return;
     }
     if (!TSK_WIFEXITED(status) || TSK_WEXITSTATUS(status) != 42) {
@@ -340,7 +342,7 @@ static void test_spawn_argv(void)
     }
     status = 0;
     if (wait_for_pid(pid, &status) != 0) {
-        dprintf(1, "[TEST] spawn_argv FAIL: SYS_spawn_ex timeout (pid=%ld)\n", pid);
+        dprintf(1, "[TEST] spawn_argv FAIL: SYS_spawn_ex wait failed (pid=%ld)\n", pid);
         return;
     }
     if (!TSK_WIFEXITED(status) || TSK_WEXITSTATUS(status) != 7) {
@@ -364,7 +366,7 @@ static void test_pmm_reclaim(void)
             return;
         }
         if (rc == -2) {
-            dprintf(1, "[TEST] pmm_reclaim FAIL: iter %d wait timeout (pid=%ld)\n",
+            dprintf(1, "[TEST] pmm_reclaim FAIL: iter %d wait failed (pid=%ld)\n",
                     i, detail);
             return;
         }
@@ -594,7 +596,7 @@ static void test_tsh_pipeline(void)
     if (rc == -2) {
         (void)sys_unlink(out_path);
         (void)sys_unlink(script_path);
-        dprintf(1, "[TEST] tsh_pipeline FAIL: wait timeout (pid=%ld)\n", detail);
+        dprintf(1, "[TEST] tsh_pipeline FAIL: wait failed (pid=%ld)\n", detail);
         return;
     }
     if (!TSK_WIFEXITED(status) || TSK_WEXITSTATUS(status) != 0) {
@@ -663,7 +665,7 @@ static void test_ring3_fault_isolation(void)
         return;
     }
     if (rc == -2) {
-        dprintf(1, "[TEST] ring3_fault_isolation FAIL: wait timeout (pid=%ld)\n", detail);
+        dprintf(1, "[TEST] ring3_fault_isolation FAIL: wait failed (pid=%ld)\n", detail);
         return;
     }
     if (TSK_WIFEXITED(status) || !TSK_WIFSIGNALED(status) ||
@@ -1697,7 +1699,7 @@ int main(int argc, char **argv)
             continue;
         }
         if (rc == -2) {
-            dprintf(1, "[TEST] %s.execution FAIL: timeout waiting for process pid=%ld\n",
+            dprintf(1, "[TEST] %s.execution FAIL: wait failed for process pid=%ld\n",
                     bin_path, detail);
         }
     }
