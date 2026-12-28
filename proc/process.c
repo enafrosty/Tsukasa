@@ -1710,7 +1710,11 @@ void process_init(void)
 
 process_t *process_current(void)
 {
-    return g_current[sched_this_cpu()];
+    /* A timer switch can migrate us between the CPU lookup and the array load. */
+    uint64_t flags = irq_save_disable();
+    process_t *cur = g_current[sched_this_cpu()];
+    irq_restore(flags);
+    return cur;
 }
 
 int process_current_pid(void)
