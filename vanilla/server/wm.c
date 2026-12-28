@@ -32,9 +32,15 @@
 #include <errno.h>
 #include <signal.h>
 #include <sys/time.h>
+#include <time.h>
 
 static int64_t get_time_ms(void)
 {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (int64_t)ts.tv_sec * 1000 + (ts.tv_nsec / 1000000L);
+    }
+
     struct timeval tv;
     if (gettimeofday(&tv, NULL) == 0) {
         return (int64_t)tv.tv_sec * 1000 + (tv.tv_usec / 1000);
@@ -942,7 +948,7 @@ static void wm_send_configure(vanilla_server_t *srv, vanilla_server_window_t *w)
             exact_write(w->client_fd, &cfg, sizeof(cfg)) == 0) {
             w->configure_serial = next_serial;
             w->configure_pending = 1;
-            w->configure_timestamp_ms = (uint32_t)get_time_ms();
+            w->configure_timestamp_ms = get_time_ms();
         }
     } else {
         vanilla_msg_hdr_t hdr;

@@ -148,7 +148,7 @@ typedef struct vanilla_server_window {
     uint32_t          pending_w;
     uint32_t          pending_h;
     vanilla_surface_t pending_surface;
-    uint32_t          configure_timestamp_ms;
+    int64_t           configure_timestamp_ms;
 
     /* Protocol v2 frame pacing */
     uint32_t          frame_serial;
