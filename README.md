@@ -1,4 +1,4 @@
-![logo](https://i.imgur.com/PRzEoKE.png)
+![logo](https://i.imgur.com/wLbsOuT.png)
 
 # Project Tsukasa
 
