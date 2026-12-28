@@ -21,6 +21,7 @@
 #include "../drv/serial.h"
 #include "../fs/vfs.h"
 #include "../include/errno.h"
+#include "../include/kprintf.h"
 #include "../include/spinlock.h"
 #include "../include/vfs_abi.h"
 #include "../proc/process.h"
@@ -300,11 +301,12 @@ static void tty_raw_emit(int tty_id, const char *buf, size_t len)
     }
     mirror = (tty_id == g_active_tty) && (g_ttys[tty_id].kd_mode == VFS_KD_TEXT);
     spin_unlock(&g_tty_lock);
-    irq_restore(flags);
 
-    for (size_t i = 0; i < len; i++) {
-        serial_putc(buf[i]);
-        if (mirror)
+    /* A preempted writer could outlast the kernel logger's bounded spin. */
+    kprint_bytes(buf, len);
+    irq_restore(flags);
+    if (mirror) {
+        for (size_t i = 0; i < len; i++)
             kconsole_putc(buf[i]);
     }
 }

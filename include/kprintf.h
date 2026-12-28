@@ -29,6 +29,9 @@ int ksprintf(char *buf, size_t n, const char *fmt, ...);
 /* Bare string output to serial (no formatting). */
 void kputs(const char *s);
 
+/* Emit a byte span under the kernel log lock without adding a newline. */
+void kprint_bytes(const char *buf, size_t len);
+
 /* Kernel log levels */
 enum k_loglevel {
     K_ERR = 0,

@@ -331,6 +331,14 @@ int kprintf(const char *fmt, ...)
     return n;
 }
 
+void kprint_bytes(const char *buf, size_t len)
+{
+    int owned = kprintf_lock_acquire();
+    for (size_t i = 0; i < len; i++)
+        out_char(buf[i]);
+    kprintf_lock_release(owned);
+}
+
 void kputs(const char *s)
 {
     int owned;
