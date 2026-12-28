@@ -46,6 +46,7 @@ PKGS=(
     grub-common
     grub-pc-bin
     qemu-system-x86
+    qemu-utils
     git
 )
 
