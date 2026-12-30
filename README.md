@@ -201,7 +201,8 @@ make host-run
 Tsukasa includes automated host, guest, QMP visual, storage-matrix, and disk-installer E2E test suites:
 
 ```bash
-# 1. Host unit tests (8 Vanilla suites) + Headless QEMU guest test suite (169 assertions total)
+# 1. Host unit tests and the guest suite. Requires qemu-system-x86_64 and qemu-img.
+# For host tests alone, run bash scripts/test/run-host-tests.sh.
 make check
 
 # 2. Headless QEMU boot smoke test + kernel selftests
