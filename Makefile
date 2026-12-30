@@ -6,6 +6,13 @@
 #                                     (works natively on Windows via MSYS2)
 #   make TOOLCHAIN=gcc             -> host gcc/ld cross-capable of ELF (WSL/Linux)
 TOOLCHAIN ?= llvm
+TEST_RUNNER ?= regression
+
+ifneq ($(TEST_RUNNER),regression)
+ifneq ($(TEST_RUNNER),endurance)
+$(error TEST_RUNNER must be regression or endurance)
+endif
+endif
 export TOOLCHAIN
 
 ifeq ($(TOOLCHAIN),llvm)
@@ -280,11 +287,20 @@ ports: vanilla
 libc-tests: libc
 	$(MAKE) TOOLCHAIN=$(TOOLCHAIN) -C tsukasa-libc all check
 
-$(INITRD_BIN)/TESTDRV.ELF: user/cli/testdrv.c $(SDK_OBJS) user/crt/tsukasa_app.ld $(SDK_FLAGS_STAMP)
+ifeq ($(TEST_RUNNER),endurance)
+tsukasa-libc/tests/test_endurance.elf: libc
+	$(MAKE) TOOLCHAIN=$(TOOLCHAIN) -C tsukasa-libc tests/test_endurance.elf
+
+$(INITRD_BIN)/TESTDRV.ELF: tsukasa-libc/tests/test_endurance.elf FORCE
+	@mkdir -p $(INITRD_BIN)
+	cp $< $@
+else
+$(INITRD_BIN)/TESTDRV.ELF: user/cli/testdrv.c $(SDK_OBJS) user/crt/tsukasa_app.ld $(SDK_FLAGS_STAMP) FORCE
 	@mkdir -p $(INITRD_BIN)
 	$(SDK_CC) $(SDK_CFLAGS) -c -o user/cli/testdrv.o $<
 	$(LD) -m elf_x86_64 -T user/crt/tsukasa_app.ld -nostdlib \
 	    -o $@ user/crt/crt0.o user/cli/testdrv.o user/crt/syscalls.o user/crt/stdio_lite.o
+endif
 
 $(INITRD_BIN)/exectest.elf: user/cli/exectest.c libc
 	@mkdir -p $(INITRD_BIN)
