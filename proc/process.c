@@ -362,10 +362,8 @@ void files_put(files_struct_t *fs)
 {
     if (!fs)
         return;
-    if (__atomic_sub_fetch(&fs->refcount, 1, __ATOMIC_ACQ_REL) == 0) {
+    if (__atomic_sub_fetch(&fs->refcount, 1, __ATOMIC_ACQ_REL) == 0)
         vfs_files_destroy(fs);
-        kfree(fs);
-    }
 }
 
 files_struct_t *files_clone(files_struct_t *src)
