@@ -1701,6 +1701,14 @@ int main(int argc, char **argv)
         if (rc == -2) {
             dprintf(1, "[TEST] %s.execution FAIL: wait failed for process pid=%ld\n",
                     bin_path, detail);
+            continue;
+        }
+        if (TSK_WIFSIGNALED(status)) {
+            dprintf(1, "[TEST] %s.execution FAIL: killed by signal %d\n",
+                    bin_path, TSK_WTERMSIG(status));
+        } else if (!TSK_WIFEXITED(status) || TSK_WEXITSTATUS(status) != 0) {
+            dprintf(1, "[TEST] %s.execution FAIL: unexpected wait status 0x%x\n",
+                    bin_path, (unsigned)status);
         }
     }
 
