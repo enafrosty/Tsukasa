@@ -191,7 +191,8 @@ static int run_server_loop(vanilla_server_t *srv)
             }
         }
 
-        if (win && !saw_present) {
+        /* Window creation also marks the entire surface damaged. */
+        if (win && win->presented_frames && !saw_present) {
             if (win->damage.w == TEST_WIN_W && win->damage.h == TEST_WIN_H) {
                 saw_present = 1;
 
