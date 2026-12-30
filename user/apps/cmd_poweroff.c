@@ -15,6 +15,7 @@
  */
 
 #include "user/include/app_runtime.h"
+#include "fs/vfs.h"
 
 #include "../include/app_runtime.h"
 #include "../include/stdio.h"
@@ -27,6 +28,7 @@ static int cmd_poweroff_main(int argc, char **argv)
     (void)argc;
     (void)argv;
     dprintf(1, "powering off via ACPI _S5_...\n");
+    vfs_shutdown();
     acpi_power_off();
 }
 
