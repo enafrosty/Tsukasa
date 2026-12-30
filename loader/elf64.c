@@ -106,15 +106,12 @@ typedef struct {
 
 typedef struct {
     int used;
-    int parent_pid;
     int child_pid;
-    uint64_t seq;
     char path[ELF64_PATH_MAX];
     char args[ELF64_CMDLINE_MAX];
 } elf64_pending_slot_t;
 
 static elf64_pending_slot_t g_pending_slots[ELF64_PENDING_SLOTS];
-static uint64_t g_pending_next_seq = 1;
 static spinlock_t g_pending_lock = SPINLOCK_INIT;
 
 static size_t cstr_len(const char *s, size_t max_len)
@@ -1025,7 +1022,7 @@ static void __attribute__((noreturn)) enter_ring3(uint64_t entry, uint64_t rsp)
     __builtin_unreachable();
 }
 
-static int claim_pending_slot(int self_pid, int self_ppid,
+static int claim_pending_slot(int self_pid,
                               char *path_out, char *args_out)
 {
     unsigned long irq_flags = spin_lock_irqsave(&g_pending_lock);
@@ -1038,17 +1035,6 @@ static int claim_pending_slot(int self_pid, int self_ppid,
         }
     }
     if (idx < 0) {
-        for (int i = 0; i < ELF64_PENDING_SLOTS; i++) {
-            if (g_pending_slots[i].used &&
-                g_pending_slots[i].child_pid < 0 &&
-                g_pending_slots[i].parent_pid == self_ppid) {
-                idx = i;
-                break;
-            }
-        }
-    }
-
-    if (idx < 0) {
         spin_unlock_irqrestore(&g_pending_lock, irq_flags);
         return -1;
     }
@@ -1056,9 +1042,7 @@ static int claim_pending_slot(int self_pid, int self_ppid,
     k_memcpy(path_out, g_pending_slots[idx].path, ELF64_PATH_MAX);
     k_memcpy(args_out, g_pending_slots[idx].args, ELF64_CMDLINE_MAX);
     g_pending_slots[idx].used = 0;
-    g_pending_slots[idx].parent_pid = -1;
     g_pending_slots[idx].child_pid = -1;
-    g_pending_slots[idx].seq = 0;
     spin_unlock_irqrestore(&g_pending_lock, irq_flags);
     return 0;
 }
@@ -1069,7 +1053,7 @@ static void elf64_bootstrap(void)
     char args[ELF64_CMDLINE_MAX];
     process_t *self = process_current();
 
-    if (!self || claim_pending_slot((int)self->pid, (int)self->ppid, path, args) != 0) {
+    if (!self || claim_pending_slot((int)self->pid, path, args) != 0) {
         kprintf("[elf64] bootstrap without pending path\n");
         process_exit(-1);
     }
@@ -1158,26 +1142,19 @@ static void elf64_bootstrap(void)
     enter_ring3(initial_rip, initial_rsp);
 }
 
-int elf64_spawn_cmdline(const char *path, const char *args, const char *name)
+process_t *elf64_spawn_paused(const char *path, const char *args, const char *name)
 {
-    if (!path)
-        return -1;
-
-    process_t *cur = process_current();
-    int parent_pid = cur ? (int)cur->pid : 0;
     elf64_pending_slot_t *slot = NULL;
-    uint64_t my_seq = 0;
+    if (!path)
+        return NULL;
 
     for (int retry = 0; retry < 100; retry++) {
         unsigned long irq_flags = spin_lock_irqsave(&g_pending_lock);
         for (int s = 0; s < ELF64_PENDING_SLOTS; s++) {
             if (!g_pending_slots[s].used) {
                 slot = &g_pending_slots[s];
-                my_seq = g_pending_next_seq++;
                 slot->used = 1;
-                slot->parent_pid = parent_pid;
                 slot->child_pid = -1;
-                slot->seq = my_seq;
 
                 int i = 0;
                 while (path[i] && i < ELF64_PATH_MAX - 1) {
@@ -1204,26 +1181,27 @@ int elf64_spawn_cmdline(const char *path, const char *args, const char *name)
     }
 
     if (!slot)
-        return -1;
+        return NULL;
 
-    process_t *p = process_spawn_kernel(name ? name : "elf64", elf64_bootstrap);
-    int child_pid = p ? (int)p->pid : -1;
-
+    /* Bind the slot before any CPU can run the loader. */
+    process_t *child = process_spawn_kernel_paused(name ? name : "elf64", elf64_bootstrap);
     unsigned long irq_flags = spin_lock_irqsave(&g_pending_lock);
-    if (!p) {
-        if (slot->used && slot->seq == my_seq) {
-            slot->used = 0;
-            slot->parent_pid = -1;
-            slot->child_pid = -1;
-            slot->seq = 0;
-        }
-        spin_unlock_irqrestore(&g_pending_lock, irq_flags);
-        return -1;
-    }
-    if (slot->used && slot->seq == my_seq)
-        slot->child_pid = child_pid;
+    if (child)
+        slot->child_pid = (int)child->pid;
+    else
+        slot->used = 0;
     spin_unlock_irqrestore(&g_pending_lock, irq_flags);
-    return child_pid;
+    return child;
+}
+
+int elf64_spawn_cmdline(const char *path, const char *args, const char *name)
+{
+    process_t *child = elf64_spawn_paused(path, args, name);
+    if (!child)
+        return -1;
+    int pid = (int)child->pid;
+    process_wake_blocked(child);
+    return pid;
 }
 
 int elf64_spawn(const char *path, const char *name)
