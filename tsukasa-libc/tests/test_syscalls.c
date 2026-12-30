@@ -578,7 +578,7 @@ static int real_main(int argc, char **argv, char **envp)
         return run_worker_pty_job(argv[2]);
 
     int passed = 0;
-    int total = 41;
+    int total = 42;
 
     /* Test 1: Stack frame alignment (rsp % 16 == 8 on function entry). */
     if ((s_entry_rsp & 0xF) != 8) {
@@ -3156,6 +3156,43 @@ static int real_main(int argc, char **argv, char **envp)
             return 87;
         }
         TSK_TEST_PASS("syscalls", "fpu_xsave_and_thread_negative");
+        passed++;
+    }
+
+    /* A persistent window must not force transient buffers into new page tables. */
+    {
+        int anchor = shm_create(4096);
+        int temp = shm_create(8192);
+        volatile uint32_t *live = anchor >= 0 ? shm_attach(anchor) : NULL;
+        int ok = live && temp >= 0;
+        uintptr_t first = 0;
+        if (live)
+            *live = 0x12345678u;
+        for (int i = 0; ok && i < 16; i++) {
+            volatile uint32_t *buf = shm_attach(temp);
+            if (!buf) {
+                ok = 0;
+                break;
+            }
+            if (!i)
+                first = (uintptr_t)buf;
+            *buf = (uint32_t)i;
+            if ((uintptr_t)buf != first || *live != 0x12345678u)
+                ok = 0;
+            if (shm_detach((void *)buf) != 0)
+                ok = 0;
+        }
+        if (live && shm_detach((void *)live) != 0)
+            ok = 0;
+        if (temp >= 0 && shm_destroy(temp) != 0)
+            ok = 0;
+        if (anchor >= 0 && shm_destroy(anchor) != 0)
+            ok = 0;
+        if (!ok) {
+            TSK_TEST_FAIL("syscalls", "shm_tail_reuse", "buffer address drift or live mapping corrupted");
+            return 88;
+        }
+        TSK_TEST_PASS("syscalls", "shm_tail_reuse");
         passed++;
     }
 

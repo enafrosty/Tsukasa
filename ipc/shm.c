@@ -289,12 +289,6 @@ int shm_detach(void *addr)
     page_count = att->page_count;
     att->in_use = 0;
 
-    for (int i = 0; i < SHM_MAX_ATTACHMENTS; i++) {
-        if (g_attachments[i].in_use && g_attachments[i].pid == oid) {
-            remaining++;
-        }
-    }
-
     r = shm_find_region_locked(shm_id);
     if (r && r->ref_count > 0)
         r->ref_count--;
@@ -304,20 +298,30 @@ int shm_detach(void *addr)
 
     unmap_rc = vm_space_unmap_user_pages(vs, virt_addr, page_count);
     vm_space_note_shm_detach(vs, page_count);
-    if (remaining == 0) {
-        cur->shm_attachment_count = 0;
-        vs->shm_cursor = (uintptr_t)VM_SPACE_SHM_BASE + (((uintptr_t)oid % 64) * 0x01000000ULL);
-    } else {
-        cur->shm_attachment_count = (uint32_t)remaining;
+    /* Reuse the tail above live buffers instead of allocating fresh page
+     * tables on every resize. Include reservations still being mapped. */
+    flags = spin_lock_irqsave(&g_shm_lock);
+    uintptr_t start = (uintptr_t)VM_SPACE_SHM_BASE + (((uintptr_t)oid % 64) * 0x01000000ULL);
+    uintptr_t next = start;
+    for (int i = 0; i < SHM_MAX_ATTACHMENTS; i++) {
+        const struct shm_attachment *live = &g_attachments[i];
+        if (!live->in_use || live->pid != oid)
+            continue;
+        remaining++;
+        uintptr_t end = live->virt_base + live->page_count * PAGE_SIZE;
+        if (end > next)
+            next = end;
     }
+    cur->shm_attachment_count = (uint32_t)remaining;
+    if (unmap_rc == 0 && (!remaining || next < vs->shm_cursor))
+        vs->shm_cursor = next;
 
     if (needs_reap) {
-        flags = spin_lock_irqsave(&g_shm_lock);
         r = shm_find_region_locked(shm_id);
         if (r)
             shm_reap_region_locked(r);
-        spin_unlock_irqrestore(&g_shm_lock, flags);
     }
+    spin_unlock_irqrestore(&g_shm_lock, flags);
 
     return unmap_rc;
 }
