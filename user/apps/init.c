@@ -61,8 +61,10 @@ static int init_main(int argc, char **argv)
     (void)argc;
     (void)argv;
 
+    /* The built-in dprintf writes one byte at a time, allowing log interleaving. */
+    static const char startup[] = "[init] PID 1 active (Tsukasa OS System Init)\n";
     init_setup_descriptors();
-    dprintf(1, "[init] PID 1 active (Tsukasa OS System Init)\n");
+    (void)write(STDOUT_FILENO, startup, sizeof(startup) - 1);
 
     /* Execute system startup configuration scripts */
     shell_run_rc_file("/etc/tsukasa.rc", 1, 2);
