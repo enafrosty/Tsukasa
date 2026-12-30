@@ -67,6 +67,50 @@ static int wait_child_ok(pid_t pid)
     return -1;
 }
 
+enum {
+    STRESS_CYCLES = 3,
+    STRESS_CHUNK = 4096,
+    STRESS_BLOCKS = 512,
+    STRESS_BYTES = STRESS_BLOCKS * STRESS_CHUNK
+};
+
+static void fill_vfs_stress_block(unsigned char *buf, size_t block_index, int cycle)
+{
+    buf[0] = (unsigned char)(block_index & 0xffu);
+    buf[1] = (unsigned char)((block_index >> 8) & 0xffu);
+    buf[2] = (unsigned char)cycle;
+    for (size_t i = 3; i < STRESS_CHUNK; i++)
+        buf[i] = (unsigned char)((i * 31u + block_index * 13u + (size_t)cycle * 17u) & 0xffu);
+}
+
+static int verify_vfs_stress_readback(int fd, int cycle, size_t *failed_block,
+                                      const char **failure_stage)
+{
+    unsigned char expected[STRESS_CHUNK];
+    unsigned char actual[STRESS_CHUNK];
+
+    if (lseek(fd, 0, SEEK_SET) != 0) {
+        *failure_stage = "payload seek failed";
+        return 0;
+    }
+
+    for (size_t block = 0; block < STRESS_BLOCKS; block++) {
+        ssize_t n = read(fd, actual, sizeof(actual));
+        if (n != (ssize_t)sizeof(actual)) {
+            *failed_block = block;
+            *failure_stage = "short payload read";
+            return 0;
+        }
+        fill_vfs_stress_block(expected, block, cycle);
+        if (memcmp(actual, expected, sizeof(actual)) != 0) {
+            *failed_block = block;
+            *failure_stage = "payload block mismatch";
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int run_worker_flock(void)
 {
     for (int i = 3; i < 256; i++)
@@ -1266,37 +1310,116 @@ static int real_main(int argc, char **argv, char **envp)
         passed++;
     }
 
-    /* Test 15: Concurrent open/read/write/unlink/rename + mount/umount2. */
+    /* Test 15: Concurrent VFS operations and repeated mount/large-file stress. */
     {
-        mkdir("/tmp/mnt_test", 0755);
-        if (mount("none", "/tmp/mnt_test", "tmpfs", 0, NULL) != 0) {
-            rmdir("/tmp/mnt_test");
-            TSK_TEST_FAIL("syscalls", "concurrent_vfs_mount", "mount tmpfs failed");
-            return 67;
-        }
-
         char *w1[] = { "/bin/TSYSC.ELF", "--worker-vfs", "w1", NULL };
         char *w2[] = { "/bin/TSYSC.ELF", "--worker-vfs", "w2", NULL };
         pid_t p1 = spawn("/bin/TSYSC.ELF", w1, NULL);
         pid_t p2 = spawn("/bin/TSYSC.ELF", w2, NULL);
+        int stress_ok = (p1 > 0 && p2 > 0);
+        const char *failure_stage = "concurrent file workers failed";
 
-        int mfd = open("/tmp/mnt_test/hello", O_RDWR | O_CREAT | O_TRUNC, 0644);
-        int busy_ok = 0;
-        if (mfd >= 0) {
-            write(mfd, "MNT", 3);
+        unsigned char expected[STRESS_CHUNK];
+
+        for (int cycle = 0; cycle < STRESS_CYCLES && stress_ok; cycle++) {
+            if (mkdir("/tmp/mnt_test", 0755) != 0) {
+                failure_stage = "mountpoint mkdir failed";
+                stress_ok = 0;
+                break;
+            }
+            if (mount("none", "/tmp/mnt_test", "tmpfs", 0, NULL) != 0) {
+                failure_stage = "tmpfs mount failed";
+                stress_ok = 0;
+                (void)rmdir("/tmp/mnt_test");
+                break;
+            }
+
+            int fd = open("/tmp/mnt_test/payload.bin", O_RDWR | O_CREAT | O_TRUNC, 0644);
+            if (fd < 0) {
+                failure_stage = "payload open failed";
+                stress_ok = 0;
+                (void)umount2("/tmp/mnt_test", MNT_DETACH);
+                (void)rmdir("/tmp/mnt_test");
+                break;
+            }
+
+            /* A live descriptor must keep the mounted filesystem busy. */
             errno = 0;
-            if (umount2("/tmp/mnt_test", 0) == -1 && errno == EBUSY)
-                busy_ok = 1;
-            close(mfd);
+            int busy_ok = (umount2("/tmp/mnt_test", 0) == -1 && errno == EBUSY);
+            if (!busy_ok) {
+                failure_stage = "open-file unmount did not return EBUSY";
+                stress_ok = 0;
+            }
+
+            for (size_t block = 0; block < STRESS_BLOCKS && stress_ok; block++) {
+                fill_vfs_stress_block(expected, block, cycle);
+                if (write(fd, expected, sizeof(expected)) != (ssize_t)sizeof(expected))
+                    stress_ok = 0;
+            }
+            if (!stress_ok && busy_ok)
+                failure_stage = "large payload write failed";
+
+            size_t failed_block = 0;
+            if (stress_ok && !verify_vfs_stress_readback(fd, cycle, &failed_block, &failure_stage)) {
+                printf("[TEST] syscalls.concurrent_vfs_mount readback block=%zu\n", failed_block);
+                stress_ok = 0;
+            }
+
+            if (stress_ok && ftruncate(fd, STRESS_BYTES / 2) != 0) {
+                failure_stage = "payload truncate failed";
+                stress_ok = 0;
+            }
+            struct stat st;
+            if (stress_ok && (fstat(fd, &st) != 0 || st.st_size != STRESS_BYTES / 2)) {
+                failure_stage = "truncated payload size mismatch";
+                stress_ok = 0;
+            }
+            close(fd);
+
+            /* Read-only descriptors must reject writes, and the truncated size must persist. */
+            if (stress_ok) {
+                int rofd = open("/tmp/mnt_test/payload.bin", O_RDONLY);
+                if (rofd < 0) {
+                    failure_stage = "read-only payload open failed";
+                    stress_ok = 0;
+                } else {
+                    errno = 0;
+                    if (write(rofd, "x", 1) != -1 || errno != EBADF) {
+                        failure_stage = "read-only write did not return EBADF";
+                        stress_ok = 0;
+                    }
+                    if (stress_ok && (fstat(rofd, &st) != 0 || st.st_size != STRESS_BYTES / 2)) {
+                        failure_stage = "read-only descriptor size mismatch";
+                        stress_ok = 0;
+                    }
+                    close(rofd);
+                }
+            }
+
+            if (unlink("/tmp/mnt_test/payload.bin") != 0) {
+                failure_stage = "payload unlink failed";
+                stress_ok = 0;
+            }
+            int umount_result = umount2("/tmp/mnt_test", 0);
+            if (umount_result != 0) {
+                failure_stage = "tmpfs unmount failed after closing files";
+                stress_ok = 0;
+            }
+            if (rmdir("/tmp/mnt_test") != 0) {
+                failure_stage = "mountpoint rmdir failed";
+                stress_ok = 0;
+            }
         }
 
-        int u_ok = (busy_ok && umount2("/tmp/mnt_test", 0) == 0);
         int c1 = (p1 > 0) ? wait_child_ok(p1) : -1;
         int c2 = (p2 > 0) ? wait_child_ok(p2) : -1;
-        rmdir("/tmp/mnt_test");
+        if (c1 != 0 || c2 != 0) {
+            failure_stage = "concurrent file workers failed";
+            stress_ok = 0;
+        }
 
-        if (!u_ok || c1 != 0 || c2 != 0) {
-            TSK_TEST_FAIL("syscalls", "concurrent_vfs_mount", "concurrent vfs or mount/umount2 failed");
+        if (!stress_ok) {
+            TSK_TEST_FAIL("syscalls", "concurrent_vfs_mount", failure_stage);
             return 68;
         }
         TSK_TEST_PASS("syscalls", "concurrent_vfs_mount");
