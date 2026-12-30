@@ -1,0 +1,33 @@
+# Project Tsukasa - Meson Cross-Compilation File Template
+#
+# Copyright (C) 2025-2026 frosty (@enafrosty) and Project Tsukasa contributors.
+#
+# Project Tsukasa was created and is maintained by frosty (@enafrosty).
+# This program is free software: you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by the
+# Free Software Foundation, either version 3 of the License, or (at your
+# option) any later version. See the top-level LICENSE file.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#
+
+[binaries]
+c = '@TC_ROOT@/bin/x86_64-tsukasa-clang'
+cpp = '@TC_ROOT@/bin/x86_64-tsukasa-clang++'
+ar = '@TC_ROOT@/bin/x86_64-tsukasa-ar'
+strip = '@TC_ROOT@/bin/x86_64-tsukasa-strip'
+ld = '@TC_ROOT@/bin/x86_64-tsukasa-ld'
+
+[host_machine]
+system = 'tsukasa'
+cpu_family = 'x86_64'
+cpu = 'x86_64'
+endian = 'little'
+
+[built-in options]
+c_args = ['--sysroot=@TC_ROOT@/sysroot']
+cpp_args = ['--sysroot=@TC_ROOT@/sysroot']
+c_link_args = ['--sysroot=@TC_ROOT@/sysroot']
+cpp_link_args = ['--sysroot=@TC_ROOT@/sysroot']

@@ -1,0 +1,42 @@
+# Building the Tsukasa cross-compiler bootstrap
+
+This package compiles and links x86_64 ELF objects for ABI development. Its
+default sysroot contains placeholder libc and libm functions. They can return
+dummy results even for successful calls. It includes no dynamic loader.
+**Do not install this sysroot into a guest or use it for application builds.**
+
+The drivers invoke host Clang and LLD with the x86_64 Linux musl ABI.
+The public driver name and `-dumpmachine` use `x86_64-tsukasa`. Clang's
+internal target triple remains `x86_64-unknown-linux-musl`. The drivers define
+`__TSUKASA__` and `__unix__`, remove Linux macros and request `/usr/lib/ld.so`
+for dynamically linked executables. CMake uses Linux platform conventions
+for ELF linking. The Meson cross file template uses the Tsukasa system name.
+Replace `@TC_ROOT@` with the absolute extracted prefix before using it.
+
+## Build on Linux
+
+Install Bash, Clang and LLVM utilities, LLD, Ninja, CMake, Python 3, GNU tar
+and xz. Testing used Clang 22 and CMake 3.31. Use an LLVM source checkout
+at `llvmorg-19.1.7` containing cmake, llvm/cmake, compiler-rt, runtimes,
+libunwind, libcxxabi and libcxx. The script performs no downloads.
+
+```sh
+bash toolchain/build_toolchain.sh --llvm-src /path/to/llvm-project \
+    --output /tmp/tsukasa-bootstrap.tar.xz --verify
+dest=$(mktemp -d)
+tar -C "$dest" -xf /tmp/tsukasa-bootstrap.tar.xz
+bash toolchain/tests/verify_toolchain.sh "$dest/x86_64-tsukasa"
+```
+
+Use an empty directory for `--prefix`. The default build uses four Ninja
+jobs. Set `JOBS` to adjust it. A supplied `--work-dir` is retained.
+Use `--sysroot` to seed a fresh prefix with a separate target sysroot,
+including headers, startup objects and libraries, in place of the stubs.
+That path requires independent runtime verification.
+
+## What verification covers
+
+The checks trace C11 and C++17 headers, link C17 and C++20 programs,
+inspect PIE and shared library metadata, and exercise archive and strip
+tools. The C++ probe uses containers and exceptions. The tests do not
+execute the binaries, validate TLS at runtime or establish libc conformance.
