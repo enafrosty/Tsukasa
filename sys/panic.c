@@ -23,6 +23,7 @@
 #include "drv/fb.h"
 #include "gfx/blit.h"
 #include "gfx/font.h"
+#include "gfx/font_8x8.h"
 #include "include/kprintf.h"
 #include "include/ksymbols.h"
 #include "proc/process.h"
@@ -63,11 +64,76 @@ static void decode_pf_error(uint64_t err, char *out) {
 
 static int panic_y;
 
+#define PANIC_TEXT_X             16
+#define PANIC_LINE_ADVANCE       12
+#define PANIC_REASON_MAX_ROWS    4
+
 static void pline(const char *s, uint32_t col) {
     if (fb_info.addr && fb_info.bpp == 32) {
-        fb_draw_string(16, panic_y, s, col, COL_BG);
-        panic_y += 12;
+        fb_draw_string(PANIC_TEXT_X, panic_y, s, col, COL_BG);
+        panic_y += PANIC_LINE_ADVANCE;
     }
+    kprintf("%s\n", s);
+}
+
+static void panic_reason(const char *s, uint32_t col) {
+    if (fb_info.addr && fb_info.bpp == 32) {
+        uint32_t max_cols = fb_info.width > PANIC_TEXT_X
+                                ? (fb_info.width - PANIC_TEXT_X) / FONT_WIDTH
+                                : 0;
+        const char *remaining = s;
+        int rows = 0;
+
+        while (remaining && *remaining && rows < PANIC_REASON_MAX_ROWS && max_cols > 0) {
+            if (rows > 0) {
+                while (*remaining == ' ')
+                    remaining++;
+                if (!*remaining)
+                    break;
+            }
+
+            const char *end = remaining;
+            const char *last_space = NULL;
+            uint32_t chars = 0;
+            while (*end && *end != '\n' && chars < max_cols) {
+                if (*end == ' ')
+                    last_space = end;
+                end++;
+                chars++;
+            }
+
+            const char *draw_end = end;
+            const char *next = end;
+            if (*end == '\n') {
+                next = end + 1;
+            } else if (*end && last_space && last_space > remaining) {
+                draw_end = last_space;
+                next = last_space + 1;
+            }
+
+            uint32_t col_idx = 0;
+            for (const char *p = remaining; p < draw_end; p++, col_idx++)
+                fb_draw_char(PANIC_TEXT_X + (int)(col_idx * FONT_WIDTH),
+                             panic_y + rows * PANIC_LINE_ADVANCE, *p, col, COL_BG);
+
+            remaining = next;
+            rows++;
+        }
+
+        if (rows == 0)
+            rows = 1;
+
+        if (remaining && *remaining && rows == PANIC_REASON_MAX_ROWS && max_cols >= 3) {
+            int y = panic_y + (rows - 1) * PANIC_LINE_ADVANCE;
+            int x = PANIC_TEXT_X + (int)((max_cols - 3) * FONT_WIDTH);
+            fb_draw_char(x, y, '.', col, COL_BG);
+            fb_draw_char(x + FONT_WIDTH, y, '.', col, COL_BG);
+            fb_draw_char(x + 2 * FONT_WIDTH, y, '.', col, COL_BG);
+        }
+
+        panic_y += rows * PANIC_LINE_ADVANCE;
+    }
+
     kprintf("%s\n", s);
 }
 
@@ -108,7 +174,7 @@ void kernel_panic(interrupt_frame_t *regs, const char *error_name) {
 
     char buf[96];
     pline("*** [KERNEL PANIC] ***", COL_RED);
-    pline(error_name, COL_HIGHLIGHT);
+    panic_reason(error_name, COL_HIGHLIGHT);
 
     if (regs) {
         ksprintf(buf, sizeof(buf), "Vector: %u  ErrCode: 0x%x",
