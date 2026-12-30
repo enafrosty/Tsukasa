@@ -1640,6 +1640,7 @@ static const char * const g_test_binaries[] = {
     "/bin/TESTCOMP.ELF",
     "/bin/TESTTYPO.ELF",
     "/bin/TSHELL.ELF",
+    "/bin/TESTTSH.ELF",
     NULL
 };
 

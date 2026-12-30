@@ -1,5 +1,5 @@
 /*
- * Project Tsukasa — tsh Command History Buffer Header
+ * Project Tsukasa - tsh Command History Buffer Header
  *
  * Copyright (C) 2025-2026 frosty (@enafrosty) and Project Tsukasa contributors.
  *
@@ -19,13 +19,18 @@
 
 #include <stddef.h>
 
-#define TSH_HISTORY_MAX 64
-#define TSH_HISTORY_LINE_MAX 1024
+#define TSH_HISTORY_MAX      256
+#define TSH_HISTORY_LINE_MAX 2048
 
 void history_init(void);
+void history_set_file(const char *path);
+void history_load(void);
+void history_save(void);
 void history_add(const char *line);
+void history_clear(void);
 int history_count(void);
 const char *history_get(int index);
+int history_search_reverse(const char *query, int start_index);
 void history_print(int out_fd);
 
 #endif /* _TSH_HISTORY_H */

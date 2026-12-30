@@ -1,5 +1,5 @@
 /*
- * Project Tsukasa — tsh Built-in Commands Header
+ * Project Tsukasa - tsh Built-in Commands Header
  *
  * Copyright (C) 2025-2026 frosty (@enafrosty) and Project Tsukasa contributors.
  *
@@ -17,15 +17,13 @@
 #ifndef _TSH_BUILTINS_H
 #define _TSH_BUILTINS_H
 
-#include "parser.h"
-
-void env_init(char **initial_envp);
-const char *env_get(const char *name);
-int env_set(const char *name, const char *value);
-char **env_get_all(void);
-void env_cleanup(void);
+#include "shell.h"
+#include "vars.h"
 
 int builtin_lookup(const char *name);
-int builtin_execute(tsh_cmd_t *cmd, int in_fd, int out_fd, int err_fd, int *exit_shell);
+int builtin_is_special(const char *name);
+int builtin_run(tsh_state_t *sh, int argc, char **argv,
+                int in_fd, int out_fd, int err_fd);
+const char * const *builtin_names(void);
 
 #endif /* _TSH_BUILTINS_H */
