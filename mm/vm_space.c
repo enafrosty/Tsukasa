@@ -41,15 +41,6 @@ static inline uintptr_t align_down_page(uintptr_t v)
     return v & ~(uintptr_t)(PAGE_SIZE - 1);
 }
 
-static inline uint64_t read_rflags(void)
-{
-    uint64_t rf = 0;
-#ifdef __x86_64__
-    __asm__ volatile ("pushfq\n\tpopq %0" : "=r"(rf) : : "memory");
-#endif
-    return rf;
-}
-
 static void rwsem_init(vm_rwsem_t *sem)
 {
     if (!sem)
@@ -72,27 +63,19 @@ void vm_space_mmap_read_lock(vm_space_t *space)
             spin_unlock_irqrestore(&sem->lock, flags);
             return;
         }
-        spin_unlock_irqrestore(&sem->lock, flags);
 
         process_t *cur = process_current();
-        if (!cur || !(read_rflags() & (1ULL << 9))) {
+        if (!cur || !(flags & (1ULL << 9))) {
+            spin_unlock_irqrestore(&sem->lock, flags);
             __asm__ volatile ("pause");
             continue;
         }
 
+        /* Publish the wait before unlock can wake us. Never take ownership
+         * while marked blocked, even briefly before finishing the wait. */
         wait_queue_entry_t we = { .proc = cur, .next = NULL };
         wait_queue_prepare_to_wait(&sem->waitq, &we);
-
-        flags = spin_lock_irqsave(&sem->lock);
-        int ok = (sem->count >= 0 && sem->writers_waiting == 0);
-        if (ok)
-            sem->count++;
         spin_unlock_irqrestore(&sem->lock, flags);
-
-        if (ok) {
-            wait_queue_finish_wait(&sem->waitq, &we);
-            return;
-        }
 
         process_yield();
         wait_queue_finish_wait(&sem->waitq, &we);
@@ -125,30 +108,18 @@ void vm_space_mmap_write_lock(vm_space_t *space)
             spin_unlock_irqrestore(&sem->lock, flags);
             return;
         }
-        spin_unlock_irqrestore(&sem->lock, flags);
 
         process_t *cur = process_current();
-        if (!cur || !(read_rflags() & (1ULL << 9))) {
+        if (!cur || !(flags & (1ULL << 9))) {
+            spin_unlock_irqrestore(&sem->lock, flags);
             __asm__ volatile ("pause");
             continue;
         }
 
+        sem->writers_waiting++;
         wait_queue_entry_t we = { .proc = cur, .next = NULL };
         wait_queue_prepare_to_wait(&sem->waitq, &we);
-
-        flags = spin_lock_irqsave(&sem->lock);
-        sem->writers_waiting++;
-        int ok = (sem->count == 0);
-        if (ok) {
-            sem->count = -1;
-            sem->writers_waiting--;
-        }
         spin_unlock_irqrestore(&sem->lock, flags);
-
-        if (ok) {
-            wait_queue_finish_wait(&sem->waitq, &we);
-            return;
-        }
 
         process_yield();
 
