@@ -45,7 +45,7 @@ CALCULATOR_DOCK = (660, 759)
 # the titlebar's maximize and close controls at the stock 1280x800 mode.
 CALCULATOR_MAXIMIZE = (1152, 97)
 CALCULATOR_CLOSE = (1168, 97)
-CALCULATOR_WINDOW_RE = re.compile(r"title='Calculator' \(320x420\)")
+CALCULATOR_WINDOW_RE = re.compile(r"Created window id=(\d+) title='Calculator' \(320x420\)")
 
 
 def create_unique_run_dir(parent):
@@ -101,9 +101,7 @@ def run_stress(args):
         ]
 
     vm.build_command = build_bounded_command
-    deadline = None
     completed = 0
-    app_creations = 0
 
     print(f"[desktop-stress] evidence directory: {run_dir}")
     print(
@@ -133,13 +131,22 @@ def run_stress(args):
                 cycle = completed + 1
                 serial_offset = desktop.serial_offset()
                 desktop.click(*CALCULATOR_DOCK, wait_after=0.35)
-                desktop.wait_for_serial(
-                    "title='Calculator' (320x420)",
+                created = desktop.wait_for_serial(
+                    CALCULATOR_WINDOW_RE.pattern,
+                    regex=True,
                     timeout=args.action_timeout,
                     from_offset=serial_offset,
                 )
-                app_creations += 1
+                window_id = CALCULATOR_WINDOW_RE.fullmatch(created).group(1)
 
+                def wait_for_configure(serial, offset):
+                    desktop.wait_for_serial(
+                        f"ack_configure: window {window_id} serial {serial} applied",
+                        timeout=args.action_timeout,
+                        from_offset=offset,
+                    )
+
+                wait_for_configure(1, serial_offset)
                 _, _, opened = desktop.screendump(
                     f"cycle-{cycle:05d}-opened", save_png=(cycle == 1)
                 )
@@ -169,13 +176,15 @@ def run_stress(args):
                     f"cycle {cycle}: Calculator did not react to keyboard input",
                 )
 
+                offset = desktop.serial_offset()
                 desktop.click(*CALCULATOR_MAXIMIZE, wait_after=0.45)
+                wait_for_configure(2, offset)
                 _, _, maximized = desktop.screendump(
                     f"cycle-{cycle:05d}-maximized", save_png=False
                 )
                 max_delta = assert_screen_change(
                     width,
-                    opened,
+                    after_input,
                     maximized,
                     CALCULATOR_REGION,
                     0.02,
@@ -184,7 +193,9 @@ def run_stress(args):
 
                 # The maximized titlebar is at the top edge; use the existing
                 # visual test's established maximize/restore hit location.
+                offset = desktop.serial_offset()
                 desktop.click(1252, 40, wait_after=0.45)
+                wait_for_configure(3, offset)
                 _, _, restored = desktop.screendump(
                     f"cycle-{cycle:05d}-restored", save_png=False
                 )
@@ -229,14 +240,9 @@ def run_stress(args):
                 raise QemuHarnessError(
                     f"Requested {args.cycles} cycles but only {completed} completed before the duration elapsed"
                 )
-            if app_creations != completed:
-                raise QemuHarnessError(
-                    f"Window creation count mismatch: {app_creations} launches, {completed} completed cycles"
-                )
-
             final_serial = desktop.get_serial_log()
             creations_in_log = len(CALCULATOR_WINDOW_RE.findall(final_serial))
-            if creations_in_log < completed:
+            if creations_in_log != completed:
                 raise QemuHarnessError(
                     f"Serial evidence has {creations_in_log} Calculator creations for {completed} cycles"
                 )
