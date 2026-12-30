@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+#
+# Project Tsukasa - Relocatable x86_64-tsukasa LLVM Binutils Wrapper
+#
+# Copyright (C) 2025-2026 frosty (@enafrosty) and Project Tsukasa contributors.
+#
+# Project Tsukasa was created and is maintained by frosty (@enafrosty).
+# This program is free software: you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by the
+# Free Software Foundation, either version 3 of the License, or (at your
+# option) any later version. See the top-level LICENSE file.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#
+
+set -euo pipefail
+
+PROG_NAME="$(basename "$0")"
+TOOL_SUFFIX="${PROG_NAME#x86_64-tsukasa-}"
+LLVM_TOOL="llvm-${TOOL_SUFFIX}"
+
+if [ -n "${TSUKASA_LLVM_BIN:-}" ] && [ -x "${TSUKASA_LLVM_BIN}/${LLVM_TOOL}" ]; then
+    exec "${TSUKASA_LLVM_BIN}/${LLVM_TOOL}" "$@"
+fi
+
+for cand in "$LLVM_TOOL" "${LLVM_TOOL}-22" "${LLVM_TOOL}-21" "${LLVM_TOOL}-20" "${LLVM_TOOL}-19" "${LLVM_TOOL}-18" "$TOOL_SUFFIX"; do
+    if command -v "$cand" >/dev/null 2>&1; then
+        exec "$cand" "$@"
+    fi
+done
+
+echo "error: unable to locate ${LLVM_TOOL} (or ${TOOL_SUFFIX})" >&2
+exit 1

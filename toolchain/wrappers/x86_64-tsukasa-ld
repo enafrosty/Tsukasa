@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+#
+# Project Tsukasa - Relocatable x86_64-tsukasa LLD Linker Wrapper
+#
+# Copyright (C) 2025-2026 frosty (@enafrosty) and Project Tsukasa contributors.
+#
+# Project Tsukasa was created and is maintained by frosty (@enafrosty).
+# This program is free software: you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by the
+# Free Software Foundation, either version 3 of the License, or (at your
+# option) any later version. See the top-level LICENSE file.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#
+
+set -euo pipefail
+
+SELF_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+BIN_DIR="$(dirname "$SELF_PATH")"
+TC_ROOT="$(cd "${BIN_DIR}/.." && pwd)"
+
+find_lld() {
+    if [ -n "${TSUKASA_HOST_LLD:-}" ] && [ -x "${TSUKASA_HOST_LLD}" ]; then
+        printf '%s\n' "${TSUKASA_HOST_LLD}"
+        return 0
+    fi
+    if [ -n "${TSUKASA_LLVM_BIN:-}" ] && [ -x "${TSUKASA_LLVM_BIN}/ld.lld" ]; then
+        printf '%s\n' "${TSUKASA_LLVM_BIN}/ld.lld"
+        return 0
+    fi
+    local cand
+    for cand in ld.lld ld.lld-22 ld.lld-21 ld.lld-20 ld.lld-19 ld.lld-18; do
+        if command -v "$cand" >/dev/null 2>&1; then
+            command -v "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+HOST_LLD="$(find_lld || true)"
+if [ -z "$HOST_LLD" ]; then
+    echo "error: unable to locate host ld.lld" >&2
+    exit 1
+fi
+
+HAS_ARCH=0
+HAS_SYSROOT=0
+INFO_ONLY=0
+for arg in "$@"; do
+    case "$arg" in
+        -m|--emulation=*)
+            HAS_ARCH=1
+            ;;
+        --sysroot=*|--sysroot)
+            HAS_SYSROOT=1
+            ;;
+        --version|-v|--help)
+            if [ "$#" -eq 1 ]; then
+                INFO_ONLY=1
+            fi
+            ;;
+    esac
+done
+
+if [ "$INFO_ONLY" -eq 1 ]; then
+    exec "$HOST_LLD" "$@"
+fi
+
+ARGS=()
+if [ "$HAS_ARCH" -eq 0 ]; then
+    ARGS+=(-m elf_x86_64)
+fi
+if [ "$HAS_SYSROOT" -eq 0 ]; then
+    ARGS+=("--sysroot=${TC_ROOT}/sysroot")
+fi
+
+exec "$HOST_LLD" "${ARGS[@]}" "$@"
