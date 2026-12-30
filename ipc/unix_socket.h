@@ -54,6 +54,10 @@ unix_listener_t *unix_find_listener(const char *path);
 void unix_listener_set_listening(unix_listener_t *lst, int listening);
 int  unix_listener_is_listening(unix_listener_t *lst);
 
+/* Track successful accepts for the lifetime of this listener. */
+void unix_listener_note_accept(unix_listener_t *lst);
+int  unix_listener_has_accepted(const char *path);
+
 /* Enqueue a pending connection (copied by value). */
 int unix_enqueue_pending(unix_listener_t *lst, const unix_pending_conn_t *pc);
 

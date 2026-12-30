@@ -43,6 +43,7 @@ struct unix_listener {
     int owner_pid;
     int owner_fd;
     int listening;
+    int accepted;
     int active;
     spinlock_t lock;
 #ifdef __x86_64__
@@ -296,6 +297,7 @@ int unix_register_listener(const char *path, int owner_pid, int owner_fd)
     l->owner_pid = owner_pid;
     l->owner_fd = owner_fd;
     l->listening = 0;
+    l->accepted = 0;
     l->active = 1;
     l->lock = SPINLOCK_INIT;
 #ifdef __x86_64__
@@ -358,6 +360,22 @@ unix_listener_t *unix_find_listener(const char *path)
     l = find_locked(path);
     spin_unlock_irqrestore(&g_registry_lock, flags);
     return l;
+}
+
+void unix_listener_note_accept(unix_listener_t *lst)
+{
+    __atomic_store_n(&lst->accepted, 1, __ATOMIC_RELEASE);
+}
+
+int unix_listener_has_accepted(const char *path)
+{
+    if (!path)
+        return 0;
+    unsigned long flags = spin_lock_irqsave(&g_registry_lock);
+    unix_listener_t *lst = find_locked(path);
+    int accepted = lst && __atomic_load_n(&lst->accepted, __ATOMIC_ACQUIRE);
+    spin_unlock_irqrestore(&g_registry_lock, flags);
+    return accepted;
 }
 
 void unix_listener_set_listening(unix_listener_t *lst, int listening)
