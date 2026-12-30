@@ -557,6 +557,9 @@ static void notif_handle_request(int cfd, vanilla_client_t *client, int screen_w
             }
         }
 
+        if (found)
+            restack_toasts(client, screen_w);
+
         vnotif_resp_t resp;
         memset(&resp, 0, sizeof(resp));
         resp.magic = VNOTIF_MAGIC;
@@ -565,9 +568,6 @@ static void notif_handle_request(int cfd, vanilla_client_t *client, int screen_w
 
         (void)vnotif_write_exact(cfd, &resp, sizeof(resp));
         close_socket(cfd);
-
-        if (found)
-            restack_toasts(client, screen_w);
         return;
     }
 

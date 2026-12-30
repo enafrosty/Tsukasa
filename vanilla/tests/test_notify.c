@@ -304,13 +304,15 @@ int main(void)
 
         if (id1 > 0 && id2 > 0 && id3 > 0 && id4 > 0 && act == 4 && vis == 3) {
             /* Dismiss id1; id4 should be promoted to visible */
-            notify_close((uint32_t)id1);
+            int close_rc = notify_close((uint32_t)id1);
             act = 0; vis = 0;
             notifyd_test_get_counts(&act, &vis);
 
-            if (act == 3 && vis == 3) {
+            if (close_rc == 0 && act == 3 && vis == 3) {
                 TSK_TEST_PASS("vnotif", "queueing_fourth_toast");
                 passed++;
+            } else if (close_rc != 0) {
+                TSK_TEST_FAIL("vnotif", "queueing_fourth_toast", "close request failed");
             } else {
                 TSK_TEST_FAIL("vnotif", "queueing_fourth_toast", "promotion count mismatch");
             }
