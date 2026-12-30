@@ -34,6 +34,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/poll.h>
+#include <sys/wait.h>
 #endif
 
 #ifndef SHELL_SEPARATE_UNITS
@@ -1544,6 +1545,10 @@ int main(int argc, char **argv)
     state.dock.dirty = 0;
 
     while (state.running) {
+        /* Dock and launcher children retain their address spaces until reaped. */
+        while (waitpid(-1, NULL, WNOHANG) > 0) {
+        }
+
         vanilla_event_t ev;
         while (vanilla_poll_event(client, &ev) > 0) {
             shell_handle_event(&state, &ev);
