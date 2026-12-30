@@ -4923,6 +4923,7 @@ int vfs_socket_accept(int fd)
         file_release(f);
         return -EMFILE;
     }
+    unix_listener_note_accept(f->u.sock.listener);
     file_release(f);
     return nfd;
 }

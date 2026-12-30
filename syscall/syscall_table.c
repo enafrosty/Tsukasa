@@ -34,6 +34,7 @@
 #include "../proc/process.h"
 #include "../loader/elf64.h"
 #include "../ipc/shm.h"
+#include "../ipc/unix_socket.h"
 #include "../sys/futex.h"
 #include "../sys/panic.h"
 #include "../sys/time.h"
@@ -1831,15 +1832,18 @@ static void c01_test_entry(void)
                     fd, (unsigned long long)rd);
     }
 
-    vfs_stat_t st;
+    /* Vanilla binds before initializing the compositor and entering its event loop. */
+    int desktop_ready = 0;
     uint64_t wait_start_ms = pit_ticks_ms();
     while ((pit_ticks_ms() - wait_start_ms) < 15000ULL) {
-        if (vfs_stat("/tmp/vanilla.sock", &st) == 0 &&
-            fb_last_user_mmap_pte_flags() != 0)
+        if (unix_listener_has_accepted("/tmp/vanilla.sock") &&
+            fb_last_user_mmap_pte_flags() != 0) {
+            desktop_ready = 1;
             break;
+        }
         process_sleep_ms(20);
     }
-    process_sleep_ms(300);
+    kprintf("[selftest] desktop client accept %s\n", desktop_ready ? "PASS" : "FAIL");
 
     {
         uint8_t ta = idt_get_gate_type_attr_x64(IDT_VEC_YIELD);
