@@ -22,7 +22,22 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 ISO="${1:-${REPO_ROOT}/tsukasa.iso}"
 LOG="${2:-${REPO_ROOT}/test-guest.log}"
-TIMEOUT="${TEST_TIMEOUT:-120}"
+TEST_RUNNER="regression"
+if [ "${TSUKASA_ENDURANCE:-0}" = "1" ]; then
+    TEST_RUNNER="endurance"
+elif [ "${TSUKASA_ENDURANCE:-0}" != "0" ]; then
+    echo "ERROR: TSUKASA_ENDURANCE must be 0 or 1" >&2
+    exit 2
+fi
+EXPECTED_RUNNER_MARKER="[testdrv] Starting in-guest test suite runner..."
+if [ "${TEST_RUNNER}" = "endurance" ]; then
+    EXPECTED_RUNNER_MARKER="[testdrv] Bounded endurance runner started"
+fi
+DEFAULT_TIMEOUT=120
+if [ "${TEST_RUNNER}" = "endurance" ]; then
+    DEFAULT_TIMEOUT=600
+fi
+TIMEOUT="${TEST_TIMEOUT:-${DEFAULT_TIMEOUT}}"
 
 TIMEOUT_BIN="timeout"
 if [ -x "/usr/bin/timeout" ]; then
@@ -33,9 +48,11 @@ echo "=== Running Guest Tests in QEMU ==="
 
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
     echo "[run-guest-tests] Building apps and ISO..."
-    make -C "${REPO_ROOT}" apps
-    make -C "${REPO_ROOT}" iso-x86_64
+    make -C "${REPO_ROOT}" TEST_RUNNER="${TEST_RUNNER}" apps
+    make -C "${REPO_ROOT}" TEST_RUNNER="${TEST_RUNNER}" iso-x86_64
 fi
+
+echo "[run-guest-tests] Runner: ${TEST_RUNNER}"
 
 if [ ! -f "$ISO" ]; then
     echo "ERROR: ISO image not found: $ISO" >&2
@@ -67,6 +84,11 @@ if [ "$QEMU_RC" -ne 0 ]; then
     else
         echo "ERROR: QEMU exited with status ${QEMU_RC}" >&2
     fi
+    exit 1
+fi
+
+if ! grep -a -F -q "$EXPECTED_RUNNER_MARKER" "$LOG"; then
+    echo "ERROR: booted ISO did not run the selected ${TEST_RUNNER} runner" >&2
     exit 1
 fi
 
