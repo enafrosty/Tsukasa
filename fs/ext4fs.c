@@ -762,6 +762,9 @@ long ext4fs_write(ext4fs_t *fs, void *handle, size_t pos, const void *buf, size_
     size_t wcnt = 0;
     r = ext4_fwrite(ef, buf, count, &wcnt);
     fs_mutex_unlock(&fs->lock);
+    /* lwext4 can commit a prefix before failing the next block allocation. */
+    if (r == ENOSPC && wcnt > 0 && wcnt < count)
+        return (long)wcnt;
     if (r != EOK)
         return lwext4_to_vfs_err(r);
     return (long)wcnt;
