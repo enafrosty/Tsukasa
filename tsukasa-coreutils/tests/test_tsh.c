@@ -329,6 +329,13 @@ static int test_pipelines_redirs_heredocs(void)
         return 1;
     }
 
+    if (run_tsh_capture("f() { echo out_msg; echo err_msg >&2; }; f 2>&1 > /tmp/tsh_r.txt; echo split; /bin/cat /tmp/tsh_r.txt; rm -f /tmp/tsh_r.txt",
+                        out, sizeof(out), err, sizeof(err), &rc) != 0 ||
+        rc != 0 || strcmp(out, "err_msg\nsplit\nout_msg\n") != 0 || err[0]) {
+        TSK_TEST_FAIL("tsh", "pipelines_redirs_heredocs", "reversed redirection order failed");
+        return 1;
+    }
+
     if (run_tsh_capture("f() { echo both_out; echo both_err >&2; }; f &> /tmp/tsh_both.txt; /bin/cat /tmp/tsh_both.txt; rm -f /tmp/tsh_both.txt",
                         out, sizeof(out), err, sizeof(err), &rc) != 0 ||
         rc != 0 || strcmp(out, "both_out\nboth_err\n") != 0) {

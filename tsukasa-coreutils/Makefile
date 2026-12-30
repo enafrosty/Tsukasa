@@ -87,6 +87,7 @@ src/%.o: src/%.c
 check: all
 	@echo "[OK] tsukasa-coreutils binaries built successfully:"
 	@echo "     - bin/tsh.elf"
+	@echo "     - bin/test_tsh.elf"
 	@echo "     - bin/ls.elf"
 	@echo "     - bin/cat.elf"
 	@echo "     - bin/mkdir.elf"
@@ -116,5 +117,5 @@ check: all
 	@echo "     - bin/vterm.elf"
 
 clean:
-	rm -rf src/*/*.o $(BIN_DIR)
+	rm -rf src/*/*.o tests/test_tsh.o $(BIN_DIR)
 
