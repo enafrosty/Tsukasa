@@ -28,7 +28,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from qemu_harness import QemuHarness, QemuHarnessError  # noqa: E402
+from qemu_harness import QemuHarness, QemuHarnessError, find_tool  # noqa: E402
 
 
 SERVICE_STATUS_RE = re.compile(r"(?m)^notifyd\s+(\d+)\s+(\d+)\s+running\r+\n")
@@ -62,8 +62,9 @@ def query_notifyd(vm, deadline):
 
 
 def run_test(args):
-    out_dir = args.out_dir or tempfile.mkdtemp(prefix="tsukasa-service-restart-")
-    os.makedirs(out_dir, exist_ok=True)
+    if args.out_dir:
+        os.makedirs(args.out_dir, exist_ok=True)
+    out_dir = tempfile.mkdtemp(prefix="tsukasa-service-restart-", dir=args.out_dir)
     print(f"[service-restart] evidence_dir={out_dir}")
     harness = QemuHarness(
         out_dir=out_dir,
@@ -73,6 +74,17 @@ def run_test(args):
         qmp_port=0,
     )
 
+    # Bound emulator startup and teardown as well as the guest milestones.
+    timeout_bin = find_tool("timeout")
+    original_command = harness.build_command
+
+    def bounded_command():
+        return [
+            timeout_bin, "--foreground", "--kill-after=10s", f"{args.timeout + 15}s",
+            *original_command(),
+        ]
+
+    harness.build_command = bounded_command
     with harness as vm:
         deadline = time.monotonic() + args.timeout
         vm.wait_for_serial(
