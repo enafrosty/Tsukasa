@@ -25,6 +25,10 @@ int elf64_spawn(const char *path, const char *name);
 /* Same, with a spawn cmdline tokenized into argv[]. */
 int elf64_spawn_cmdline(const char *path, const char *args, const char *name);
 
+/* Finish descriptor and terminal setup before calling process_wake_blocked. */
+struct process;
+struct process *elf64_spawn_paused(const char *path, const char *args, const char *name);
+
 /* Replace current process image with executable or shebang script at path. */
 int elf64_execve_current(const char *path,
                          char *const argv[],

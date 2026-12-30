@@ -203,36 +203,23 @@ static uintptr_t handle_system(uintptr_t cmd,
         process_t *child;
         if (!path)
             return (uintptr_t)-1;
-        if (exec_resolve_builtin(path, &entry) == 0 && entry) {
-            int parent_pid = process_current_pid();
+        int parent_pid = process_current_pid();
+        if (exec_resolve_builtin(path, &entry) == 0 && entry)
             child = process_spawn_kernel_paused(path, entry);
-            if (!child)
-                return (uintptr_t)-1;
-            process_set_cmdline((int)child->pid, (args && args[0]) ? args : path);
-            if (parent_pid > 0) {
-                process_clone_fd((int)child->pid, 0, parent_pid, 0);
-                process_clone_fd((int)child->pid, 1, parent_pid, 1);
-                process_clone_fd((int)child->pid, 2, parent_pid, 2);
-            }
-            process_wake_blocked(child);
-            return (uintptr_t)child->pid;
+        else
+            child = elf64_spawn_paused(path, args, path);
+        if (!child)
+            return (uintptr_t)-1;
+
+        int pid = (int)child->pid;
+        process_set_cmdline(pid, (args && args[0]) ? args : path);
+        if (parent_pid > 0) {
+            process_clone_fd(pid, 0, parent_pid, 0);
+            process_clone_fd(pid, 1, parent_pid, 1);
+            process_clone_fd(pid, 2, parent_pid, 2);
         }
-        /* Not a compiled-in builtin: load an ELF64 binary from the VFS into a fresh private address space and run it. */
-        {
-            int parent_pid = process_current_pid();
-            int pid = (args && args[0])
-                          ? elf64_spawn_cmdline(path, args, path)
-                          : elf64_spawn(path, path);
-            if (pid >= 0) {
-                process_set_cmdline(pid, (args && args[0]) ? args : path);
-                if (parent_pid > 0) {
-                    process_clone_fd(pid, 0, parent_pid, 0);
-                    process_clone_fd(pid, 1, parent_pid, 1);
-                    process_clone_fd(pid, 2, parent_pid, 2);
-                }
-            }
-            return (uintptr_t)pid;
-        }
+        process_wake_blocked(child);
+        return (uintptr_t)pid;
     }
 
     case SYSTEM_CMD_SPAWN_EX:
@@ -244,18 +231,14 @@ static uintptr_t handle_system(uintptr_t cmd,
         int child_pid;
         if (!req || !req->path)
             return (uintptr_t)-1;
-        process_t *builtin_child = NULL;
-        if (exec_resolve_builtin(req->path, &entry) == 0 && entry) {
-            builtin_child = process_spawn_kernel_paused(req->path, entry);
-            if (!builtin_child)
-                return (uintptr_t)-1;
-            child_pid = (int)builtin_child->pid;
-        } else {
-            /* Not a compiled-in builtin: load an ELF64 binary from the VFS. */
-            child_pid = elf64_spawn_cmdline(req->path, req->args, req->path);
-            if (child_pid < 0)
-                return (uintptr_t)-1;
-        }
+        process_t *child;
+        if (exec_resolve_builtin(req->path, &entry) == 0 && entry)
+            child = process_spawn_kernel_paused(req->path, entry);
+        else
+            child = elf64_spawn_paused(req->path, req->args, req->path);
+        if (!child)
+            return (uintptr_t)-1;
+        child_pid = (int)child->pid;
 
         process_set_cmdline(child_pid, (req->args && req->args[0]) ? req->args : req->path);
         if (req->tty_id >= 0)
@@ -269,8 +252,7 @@ static uintptr_t handle_system(uintptr_t cmd,
             if (req->stderr_fd >= 0)
                 process_clone_fd(child_pid, 2, parent_pid, req->stderr_fd);
         }
-        if (builtin_child)
-            process_wake_blocked(builtin_child);
+        process_wake_blocked(child);
         return (uintptr_t)child_pid;
     }
 
