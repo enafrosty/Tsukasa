@@ -629,8 +629,10 @@ static int exec_pipeline_node(tsh_state_t *sh, tsh_node_t *node, int background)
     }
 
     pid_t pids[TSH_MAX_PIPE_PROCS];
-    if (count > TSH_MAX_PIPE_PROCS)
-        count = TSH_MAX_PIPE_PROCS;
+    if (count > TSH_MAX_PIPE_PROCS) {
+        dprintf(STDERR_FILENO, "tsh: pipeline exceeds %d commands\n", TSH_MAX_PIPE_PROCS);
+        return 1;
+    }
 
     int prev_read = -1;
     pid_t pgid = 0;

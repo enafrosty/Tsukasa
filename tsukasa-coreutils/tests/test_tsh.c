@@ -26,6 +26,7 @@
 #include <sys/poll.h>
 #include <signal.h>
 #include <termios.h>
+#include <time.h>
 #include "../../scripts/test/tsk_test.h"
 
 static int run_tsh_capture(const char *script, char *out, size_t out_cap,
@@ -162,10 +163,16 @@ static int run_tsh_capture(const char *script, char *out, size_t out_cap,
 static int pty_wait_for(int mfd, char *acc, size_t acc_cap, size_t *acc_len,
                         const char *needle, int timeout_ms)
 {
-    int elapsed = 0;
-    while (elapsed < timeout_ms) {
+    struct timespec start, now;
+    if (clock_gettime(CLOCK_MONOTONIC, &start) < 0)
+        return 0;
+    while (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
         if (strstr(acc, needle))
             return 1;
+        long elapsed = (now.tv_sec - start.tv_sec) * 1000 +
+                       (now.tv_nsec - start.tv_nsec) / 1000000;
+        if (elapsed >= timeout_ms || *acc_len == acc_cap - 1)
+            break;
         struct pollfd pfd = { .fd = mfd, .events = POLLIN, .revents = 0 };
         int pr = poll(&pfd, 1, 25);
         if (pr > 0 && (pfd.revents & POLLIN)) {
@@ -183,7 +190,6 @@ static int pty_wait_for(int mfd, char *acc, size_t acc_cap, size_t *acc_len,
                 continue;
             }
         }
-        elapsed += 25;
     }
     return strstr(acc, needle) != NULL;
 }
@@ -289,6 +295,24 @@ static int test_pipelines_redirs_heredocs(void)
 {
     char out[1024], err[512];
     int rc = -1;
+
+    if (run_tsh_capture("true | false", out, sizeof(out), err, sizeof(err), &rc) != 0 ||
+        rc != 1 ||
+        run_tsh_capture("false | true", out, sizeof(out), err, sizeof(err), &rc) != 0 ||
+        rc != 0) {
+        TSK_TEST_FAIL("tsh", "pipelines_redirs_heredocs", "wrong last command status");
+        return 1;
+    }
+
+    char oversized[32 * 7 + 6] = "";
+    for (int i = 0; i < 32; i++)
+        strcat(oversized, "true | ");
+    strcat(oversized, "false");
+    if (run_tsh_capture(oversized, out, sizeof(out), err, sizeof(err), &rc) != 0 ||
+        rc != 1 || !strstr(err, "pipeline exceeds 32 commands")) {
+        TSK_TEST_FAIL("tsh", "pipelines_redirs_heredocs", "oversized pipeline accepted");
+        return 1;
+    }
 
     if (run_tsh_capture("printf \"cherry\\napple\\nbanana\\napple\\n\" | /bin/sort | /bin/uniq | /bin/grep -v banana | /bin/wc -l",
                         out, sizeof(out), err, sizeof(err), &rc) != 0 ||
@@ -481,6 +505,8 @@ static int test_interactive_pty_job_control_and_tab(void)
         if (sfd > STDERR_FILENO)
             close(sfd);
 
+        if (chdir("/") != 0)
+            _exit(11);
         char *const argv[] = { "/bin/tsh", NULL };
         char *const envp[] = {
             "PATH=/bin:/usr/bin:/sbin",
@@ -502,12 +528,15 @@ static int test_interactive_pty_job_control_and_tab(void)
         ok = 0; fail_step = 1;
     }
 
+    /* A redraw starts with CR and may echo both command and prompt. Require
+     * a fresh line for the executed command output and the next prompt. */
+    const char *next_prompt = "\ntsukasa:/$ ";
     /* 1. Verify ~/.tshrc was sourced */
     if (ok) {
         acc_len = 0; acc[0] = '\0';
         write(mfd, "echo rc=$RC_LOADED\n", 19);
-        if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "rc=yes", 3000) ||
-            !pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "$ ", 3000)) {
+        if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "\nrc=yes\r", 3000) ||
+            !pty_wait_for(mfd, acc, sizeof(acc), &acc_len, next_prompt, 3000)) {
             ok = 0; fail_step = 2;
         }
     }
@@ -521,8 +550,8 @@ static int test_interactive_pty_job_control_and_tab(void)
         }
         if (ok) {
             write(mfd, " tab_ok\n", 8);
-            if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "tab_ok", 3000) ||
-                !pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "$ ", 3000)) {
+            if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "\ntab_ok\r", 3000) ||
+                !pty_wait_for(mfd, acc, sizeof(acc), &acc_len, next_prompt, 3000)) {
                 ok = 0; fail_step = 4;
             }
         }
@@ -540,7 +569,7 @@ static int test_interactive_pty_job_control_and_tab(void)
         }
         if (ok) {
             write(mfd, "\x03", 1); /* Ctrl+C clear line */
-            if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "$ ", 3000)) {
+            if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, next_prompt, 3000)) {
                 ok = 0; fail_step = 11;
             }
         }
@@ -551,8 +580,8 @@ static int test_interactive_pty_job_control_and_tab(void)
                 ok = 0; fail_step = 12;
             } else {
                 write(mfd, "\n", 1);
-                if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "tab_unique_file.txt", 3000) ||
-                    !pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "$ ", 3000)) {
+                if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "\n/tmp/tsh_test_home/tab_unique_file.txt\r", 3000) ||
+                    !pty_wait_for(mfd, acc, sizeof(acc), &acc_len, next_prompt, 3000)) {
                     ok = 0; fail_step = 13;
                 }
             }
@@ -564,8 +593,8 @@ static int test_interactive_pty_job_control_and_tab(void)
     if (ok) {
         acc_len = 0; acc[0] = '\0';
         write(mfd, "\x12tab_ok\n", 8);
-        if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "tab_ok", 3000) ||
-            !pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "$ ", 3000)) {
+        if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "\ntab_ok\r", 3000) ||
+            !pty_wait_for(mfd, acc, sizeof(acc), &acc_len, next_prompt, 3000)) {
             ok = 0; fail_step = 14;
         }
     }
@@ -577,8 +606,8 @@ static int test_interactive_pty_job_control_and_tab(void)
         write(mfd, "\x01", 1);          /* Ctrl+A (Home) */
         write(mfd, "echo ", 5);
         write(mfd, "\x05\n", 2);        /* Ctrl+E (End) + Enter */
-        if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "le_ok", 3000) ||
-            !pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "$ ", 3000)) {
+        if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "\nle_ok\r", 3000) ||
+            !pty_wait_for(mfd, acc, sizeof(acc), &acc_len, next_prompt, 3000)) {
             ok = 0; fail_step = 5;
         }
     }
@@ -590,14 +619,14 @@ static int test_interactive_pty_job_control_and_tab(void)
         usleep(120000);
         write(mfd, "\x1a", 1);          /* Ctrl+Z -> SIGTSTP */
         if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "Stopped", 4000) ||
-            !pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "$ ", 4000)) {
+            !pty_wait_for(mfd, acc, sizeof(acc), &acc_len, next_prompt, 4000)) {
             ok = 0; fail_step = 6;
         }
         if (ok) {
             acc_len = 0; acc[0] = '\0';
             write(mfd, "jobs\n", 5);
             if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "Stopped", 3000) ||
-                !pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "$ ", 3000)) {
+                !pty_wait_for(mfd, acc, sizeof(acc), &acc_len, next_prompt, 3000)) {
                 ok = 0; fail_step = 7;
             }
         }
@@ -609,7 +638,7 @@ static int test_interactive_pty_job_control_and_tab(void)
             }
             usleep(80000);
             write(mfd, "\x03", 1);      /* Ctrl+C -> SIGINT to resumed job */
-            if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, "$ ", 4000)) {
+            if (!pty_wait_for(mfd, acc, sizeof(acc), &acc_len, next_prompt, 4000)) {
                 ok = 0; fail_step = 9;
             }
         }
@@ -646,6 +675,7 @@ static int test_interactive_pty_job_control_and_tab(void)
 
     unlink("/tmp/tsh_test_home/.tshrc");
     unlink("/tmp/tsh_test_home/.tsh_history");
+    unlink("/tmp/tsh_test_home/tab_unique_file.txt");
     rmdir("/tmp/tsh_test_home");
 
     if (!ok) {
