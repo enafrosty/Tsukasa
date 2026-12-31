@@ -1212,18 +1212,31 @@ static long sys_accept(long fd, long addr, long addrlen,
                        long a4, long a5, long a6)
 {
     (void)a4; (void)a5; (void)a6;
+    if (!addr)
+        return vfs_socket_accept((int)fd);
+
+    /* An unnamed UNIX peer has only a family, with no path terminator. */
+    const uint16_t family = TSK_AF_UNIX;
+    const uint32_t actual = sizeof(family);
+    uint32_t capacity;
+    if (!user_ok(addrlen, sizeof(capacity), 1))
+        return -EFAULT;
+    k_memcpy(&capacity, (const void *)(uintptr_t)addrlen, sizeof(capacity));
+    uint32_t copied = capacity < actual ? capacity : actual;
+    if (copied && !user_ok(addr, copied, 1))
+        return -EFAULT;
+
     long ret = vfs_socket_accept((int)fd);
-    if (ret >= 0 && addr && addrlen) {
-        if (user_ok(addrlen, sizeof(uint32_t), 1)) {
-            uint32_t ulen = *(const uint32_t *)(uintptr_t)addrlen;
-            if (ulen >= 2 && user_ok(addr, 2, 1)) {
-                struct tsk_sockaddr_un *ua = (struct tsk_sockaddr_un *)(uintptr_t)addr;
-                ua->sun_family = TSK_AF_UNIX;
-                ua->sun_path[0] = '\0';
-                *(uint32_t *)(uintptr_t)addrlen = 2;
-            }
-        }
+    if (ret < 0)
+        return ret;
+    /* accept may have blocked while another thread changed the mappings. */
+    if (!user_ok(addrlen, sizeof(actual), 1) || (copied && !user_ok(addr, copied, 1))) {
+        vfs_close((int)ret);
+        return -EFAULT;
     }
+    if (copied)
+        k_memcpy((void *)(uintptr_t)addr, &family, copied);
+    k_memcpy((void *)(uintptr_t)addrlen, &actual, sizeof(actual));
     return ret;
 }
 
