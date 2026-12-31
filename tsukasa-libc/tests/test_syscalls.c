@@ -93,6 +93,58 @@ _Static_assert(offsetof(test_linux_x86_64_stat_t, st_rdev) == 40, "Linux stat st
 _Static_assert(offsetof(test_linux_x86_64_stat_t, st_atim) == 72, "Linux stat st_atim offset");
 _Static_assert(offsetof(test_linux_x86_64_stat_t, unused) == 120, "Linux stat unused offset");
 
+static long linux_readlinkat(int fd, const char *path, char *buf, int size)
+{
+    return __syscall4(267, fd, (intptr_t)path, (intptr_t)buf, size);
+}
+
+static int test_readlinkat(void)
+{
+    enum { TEST_EOPNOTSUPP = 95 };
+    const char *link = "/tmp/ts_readlinkat";
+    const char *bad = (const char *)(uintptr_t)0xFFFFFFFF80000000ULL;
+    char buf[16];
+    if (symlink("missing", link) != 0) {
+        TSK_TEST_FAIL("syscalls", "readlinkat", "symlink setup failed");
+        return 1;
+    }
+
+    memset(buf, '!', sizeof(buf));
+    int ok = linux_readlinkat(999, link, buf, sizeof(buf)) == 7 &&
+             memcmp(buf, "missing!", 8) == 0 &&
+             linux_readlinkat(-100, link, buf + 8, 3) == 3 &&
+             memcmp(buf + 8, "mis!", 4) == 0 &&
+             linux_readlinkat(-100, link, buf, 0) == -EINVAL &&
+             linux_readlinkat(-100, bad, buf, sizeof(buf)) == -EFAULT &&
+             linux_readlinkat(-100, link, (char *)bad, sizeof(buf)) == -EFAULT &&
+             linux_readlinkat(999, "child", buf, sizeof(buf)) == -EBADF &&
+             linux_readlinkat(-100, "/tmp", buf, sizeof(buf)) == -EINVAL;
+    int dir = open("/tmp", O_RDONLY | O_DIRECTORY);
+    int file = open("/bin/tsh", O_RDONLY);
+    char cwd[256];
+    if (dir < 0 || file < 0 ||
+        linux_readlinkat(dir, "ts_readlinkat", buf, sizeof(buf)) != -TEST_EOPNOTSUPP ||
+        linux_readlinkat(file, "child", buf, sizeof(buf)) != -ENOTDIR ||
+        !getcwd(cwd, sizeof(cwd)) || chdir("/tmp") != 0) {
+        ok = 0;
+    } else {
+        if (linux_readlinkat(-100, "ts_readlinkat", buf, sizeof(buf)) != 7)
+            ok = 0;
+        if (chdir(cwd) != 0)
+            ok = 0;
+    }
+    if (dir >= 0)
+        close(dir);
+    if (file >= 0)
+        close(file);
+    if (unlink(link) != 0 || !ok) {
+        TSK_TEST_FAIL("syscalls", "readlinkat", "link bytes, bounds or errno mismatch");
+        return 1;
+    }
+    TSK_TEST_PASS("syscalls", "readlinkat");
+    return 0;
+}
+
 static int test_newfstatat_abi(void)
 {
     enum {
@@ -753,7 +805,7 @@ static int real_main(int argc, char **argv, char **envp)
         return run_worker_pty_job(argv[2]);
 
     int passed = 0;
-    int total = 44;
+    int total = 45;
 
     /* Test 1: Stack frame alignment (rsp % 16 == 8 on function entry). */
     if ((s_entry_rsp & 0xF) != 8) {
@@ -761,6 +813,10 @@ static int real_main(int argc, char **argv, char **envp)
         return 1;
     }
     TSK_TEST_PASS("syscalls", "stack_alignment");
+    passed++;
+
+    if (test_readlinkat() != 0)
+        return 90;
     passed++;
 
     if (test_newfstatat_abi() != 0)
