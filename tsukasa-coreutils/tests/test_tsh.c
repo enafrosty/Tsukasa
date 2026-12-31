@@ -291,6 +291,46 @@ static int test_symbolic_links(void)
     return 0;
 }
 
+static int test_long_listing(void)
+{
+    const char *path = "/tmp/tsh_listing";
+    const char *link = "/tmp/tsh_dangling";
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) {
+        TSK_TEST_FAIL("coreutils", "long_listing", "could not create file");
+        return 1;
+    }
+    struct stat st;
+    struct tm tm;
+    char date[32], out[512], err[256];
+    int rc = -1;
+    int failed = close(fd) != 0 || chown(path, 123, 456) != 0 ||
+                 chmod(path, 04751) != 0 || stat(path, &st) != 0 ||
+                 !localtime_r(&st.st_mtime, &tm) ||
+                 !strftime(date, sizeof(date), "%Y-%m-%d %H:%M", &tm) ||
+                 run_tsh_capture("/bin/ls -n /tmp/tsh_listing", out, sizeof(out),
+                                 err, sizeof(err), &rc) != 0 ||
+                 rc != 0 || err[0] || strncmp(out, "-rwsr-x--x ", 11) != 0 ||
+                 !strstr(out, " 123 456 ") || !strstr(out, date) ||
+                 !strstr(out, " /tmp/tsh_listing\n");
+    unlink(path);
+    if (!failed && symlink("missing", link) == 0) {
+        failed = run_tsh_capture("/bin/ls -l /tmp/tsh_dangling", out, sizeof(out),
+                                 err, sizeof(err), &rc) != 0 ||
+                 rc != 0 || err[0] || out[0] != 'l' ||
+                 !strstr(out, " /tmp/tsh_dangling -> missing\n");
+        unlink(link);
+    } else {
+        failed = 1;
+    }
+    if (failed) {
+        TSK_TEST_FAIL("coreutils", "long_listing", "mode, identity, date or link mismatch");
+        return 1;
+    }
+    TSK_TEST_PASS("coreutils", "long_listing");
+    return 0;
+}
+
 static int test_globbing(void)
 {
     mkdir("/tmp/tsh_glob", 0755);
@@ -741,7 +781,9 @@ int main(void)
 
     TSK_TEST_DONE("tsh", passed, total);
 
-    int links_ok = test_symbolic_links() == 0;
-    TSK_TEST_DONE("coreutils", links_ok, 1);
-    return (passed == total && links_ok) ? 0 : 1;
+    int tools = 0;
+    if (test_symbolic_links() == 0) tools++;
+    if (test_long_listing() == 0) tools++;
+    TSK_TEST_DONE("coreutils", tools, 2);
+    return (passed == total && tools == 2) ? 0 : 1;
 }
