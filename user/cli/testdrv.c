@@ -1021,6 +1021,144 @@ static void test_mount_negative(void)
     dprintf(1, "[TEST] mount_negative PASS\n");
 }
 
+static void move_test_name(char *path, size_t size, int index)
+{
+    path[size - 4] = '0' + index / 100;
+    path[size - 3] = '0' + index / 10 % 10;
+    path[size - 2] = '0' + index % 10;
+}
+
+static void test_move_preserves_entries(void)
+{
+    char src[] = "/tmp/move_src/f000";
+    char dst[] = "/var/run/move_dst/f000";
+    struct test_vfs_stat st;
+    enum { FILES = 130 };
+    if (sys_lstat("/var/run/move_dst", &st) == 0 ||
+        sys_mkdir("/tmp/move_src", 0700) != 0) {
+        dprintf(1, "[TEST] move_preserves_entries FAIL: scratch directories\n");
+        return;
+    }
+
+    int made = 0;
+    for (; made < FILES; made++) {
+        move_test_name(src, sizeof(src), made);
+        int fd = open(src, TSK_O_CREAT | TSK_O_WRONLY);
+        if (fd < 0)
+            break;
+        int value = made;
+        long n = write(fd, &value, sizeof(value));
+        if (close(fd) != 0 || n != sizeof(value)) {
+            (void)sys_unlink(src);
+            break;
+        }
+    }
+    int status = 0;
+    long detail = 0;
+    int ok = made == FILES &&
+             spawn_and_wait("/bin/mv", "mv /tmp/move_src /var/run/move_dst",
+                            &status, &detail) == 0 && TSK_WIFEXITED(status);
+    int moved = 0;
+    for (int i = 0; i < made; i++) {
+        move_test_name(src, sizeof(src), i);
+        move_test_name(dst, sizeof(dst), i);
+        int at_src = sys_lstat(src, &st) == 0;
+        int at_dst = sys_lstat(dst, &st) == 0;
+        int fd = open(at_dst ? dst : src, TSK_O_RDONLY);
+        int value = -1;
+        if (at_src == at_dst || fd < 0 ||
+            read(fd, &value, sizeof(value)) != sizeof(value) || value != i)
+            ok = 0;
+        if (fd >= 0)
+            close(fd);
+        if (at_src)
+            (void)sys_unlink(src);
+        if (at_dst) {
+            moved++;
+            (void)sys_unlink(dst);
+        }
+    }
+    /* Older kernels may report EOF early. Every omitted file must survive
+     * at the source and the utility must report that the move was partial. */
+    int complete = moved == FILES && sys_lstat("/tmp/move_src", &st) != 0;
+    if (!ok || (moved != 126 && moved != FILES) ||
+        (TSK_WEXITSTATUS(status) == 0) != complete)
+        dprintf(1, "[TEST] move_preserves_entries FAIL: made=%d moved=%d status=0x%x\n",
+                made, moved, (unsigned)status);
+    else {
+        dprintf(1, "[testdrv] move: moved=%d retained=%d\n", moved, made - moved);
+        dprintf(1, "[TEST] move_preserves_entries PASS\n");
+    }
+    (void)sys_rmdir("/tmp/move_src");
+    (void)sys_rmdir("/var/run/move_dst");
+}
+
+static void test_recursive_utilities(int ext4)
+{
+    static const char script[] =
+        "cd /tmp || exit 1\n"
+        "/bin/mkdir walk_src || exit 2\n"
+        "/bin/mkdir -p walk_src/a/b walk_src/x/y || exit 3\n"
+        "echo leaf > walk_src/a/left || exit 4\n"
+        "echo leaf > walk_src/a/right || exit 5\n"
+        "echo leaf > walk_src/x/left || exit 6\n"
+        "echo leaf > walk_src/x/right || exit 7\n"
+        "echo first > walk_src/a/b/file || exit 8\n"
+        "echo second > walk_src/x/y/file || exit 9\n"
+        "echo last > walk_src/tail || exit 10\n"
+        "/bin/mv walk_link walk_src/link || exit 11\n"
+        "/bin/cp walk_src/tail walk_src/tail && exit 12\n"
+        "/bin/cp -r walk_src walk_src/child && exit 13\n"
+        "test ! -e walk_src/child || exit 14\n"
+        "/bin/mkdir $1/walk_dst || exit 15\n"
+        "/bin/cp -r walk_src $1/walk_dst/copy || exit 16\n"
+        "/bin/mv walk_src $1/walk_dst/moved || exit 17\n"
+        "test ! -e walk_src || exit 18\n"
+        "cd $1/walk_dst || exit 19\n"
+        "test \"$(/bin/cat copy/a/b/file)\" = first || exit 20\n"
+        "test \"$(/bin/cat copy/x/y/file)\" = second || exit 21\n"
+        "test \"$(/bin/cat moved/tail)\" = last || exit 22\n"
+        "test -h copy/link || exit 23\n"
+        "test -h moved/link || exit 24\n"
+        "/bin/mv -n moved/tail copy/a/b/file || exit 25\n"
+        "test \"$(/bin/cat copy/a/b/file)\" = first || exit 26\n"
+        "/bin/mv -f moved/tail copy/a/b/file || exit 27\n"
+        "test \"$(/bin/cat copy/a/b/file)\" = last || exit 28\n"
+        "cd $1 || exit 29\n"
+        "/bin/rm -rf walk_dst || exit 30\n"
+        "test ! -e walk_dst || exit 31\n";
+    const char *name = ext4 ? "recursive_ext4" : "recursive_tmpfs";
+    const char *path = "/tmp/walk_test.sh";
+    int fd = open(path, TSK_O_WRONLY | TSK_O_CREAT | TSK_O_TRUNC);
+    if (fd < 0) {
+        dprintf(1, "[TEST] %s FAIL: script open rc=%d\n", name, fd);
+        return;
+    }
+    long wr = write(fd, script, sizeof(script) - 1);
+    if (close(fd) != 0 || wr != (long)sizeof(script) - 1) {
+        (void)sys_unlink(path);
+        dprintf(1, "[TEST] %s FAIL: script write rc=%ld\n", name, wr);
+        return;
+    }
+    if (sys_symlink(path, "/tmp/walk_link") != 0) {
+        (void)sys_unlink(path);
+        dprintf(1, "[TEST] %s FAIL: symlink setup\n", name);
+        return;
+    }
+    int status = 0;
+    long detail = 0;
+    const char *cmd = ext4 ? "tsh /tmp/walk_test.sh /mnt/e4" : "tsh /tmp/walk_test.sh /tmp";
+    int rc = spawn_and_wait("/bin/tsh", cmd, &status, &detail);
+    (void)sys_unlink("/tmp/walk_link");
+    (void)sys_unlink(path);
+    if (rc || !TSK_WIFEXITED(status) || TSK_WEXITSTATUS(status) != 0) {
+        dprintf(1, "[TEST] %s FAIL: rc=%d detail=%ld status=0x%x code=%d\n",
+                name, rc, detail, (unsigned)status, TSK_WEXITSTATUS(status));
+        return;
+    }
+    dprintf(1, "[TEST] %s PASS\n", name);
+}
+
 static void test_ext4_fat32_images(void)
 {
     struct test_vfs_stat st;
@@ -1073,6 +1211,8 @@ static void test_ext4_fat32_images(void)
         dprintf(1, "[TEST] ext4_fat32_images FAIL: mount %s fat32 rc=%ld\n", fat_dev, m_fat);
         return;
     }
+
+    test_recursive_utilities(1);
 
     /* 1. Verify ext4 pre-populated contents (>10 MiB file, nested file, symlink, getdents64). */
     int v_big = verify_big_file("/mnt/e4/big.bin", 10u * 1024u * 1024u + 1u);
@@ -1599,6 +1739,8 @@ static void run_kernel_regression_tests(void)
     test_initrd_rootfs_layout();
     test_tmpfs_isolation();
     test_mount_negative();
+    test_recursive_utilities(0);
+    test_move_preserves_entries();
     test_ext4_fat32_images();
     test_tsh_pipeline();
     test_ring3_fault_isolation();

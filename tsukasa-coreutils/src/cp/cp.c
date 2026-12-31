@@ -17,12 +17,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
-#include <fcntl.h>
 #include <sys/stat.h>
 #include <errno.h>
-
-#define COPY_BUF_SIZE 4096
-#define MAX_ENTRIES   256
+#include <limits.h>
+#include "../coreutils_path.h"
 
 static int g_opt_recursive = 0;
 
@@ -32,121 +30,6 @@ static const char *get_basename(const char *path)
     if (last)
         return last + 1;
     return path;
-}
-
-static int copy_file(const char *src, const char *dst)
-{
-    int sfd = open(src, O_RDONLY);
-    if (sfd < 0) {
-        fprintf(stderr, "cp: cannot open '%s': %s\n", src, strerror(errno));
-        return 1;
-    }
-
-    struct stat st;
-    mode_t mode = 0644;
-    if (fstat(sfd, &st) == 0 && st.st_mode)
-        mode = st.st_mode & 0777;
-
-    int dfd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode);
-    if (dfd < 0) {
-        fprintf(stderr, "cp: cannot create '%s': %s\n", dst, strerror(errno));
-        close(sfd);
-        return 1;
-    }
-
-    char buf[COPY_BUF_SIZE];
-    ssize_t n;
-    int ret = 0;
-
-    while ((n = read(sfd, buf, sizeof(buf))) > 0) {
-        ssize_t written = 0;
-        while (written < n) {
-            ssize_t w = write(dfd, buf + written, (size_t)(n - written));
-            if (w < 0) {
-                fprintf(stderr, "cp: error writing to '%s': %s\n", dst, strerror(errno));
-                ret = 1;
-                break;
-            }
-            written += w;
-        }
-        if (ret != 0)
-            break;
-    }
-
-    if (n < 0) {
-        fprintf(stderr, "cp: error reading '%s': %s\n", src, strerror(errno));
-        ret = 1;
-    }
-
-    close(sfd);
-    close(dfd);
-    return ret;
-}
-
-static int copy_path(const char *src, const char *dst);
-
-static int copy_directory(const char *src, const char *dst)
-{
-    if (mkdir(dst, 0755) != 0 && errno != EEXIST) {
-        fprintf(stderr, "cp: cannot create directory '%s': %s\n", dst, strerror(errno));
-        return 1;
-    }
-
-    static char names[MAX_ENTRIES][64];
-    int count = list_dir(src, names, MAX_ENTRIES);
-    if (count < 0) {
-        fprintf(stderr, "cp: cannot read directory '%s': %s\n", src, strerror(errno));
-        return 1;
-    }
-
-    int ret = 0;
-    char sub_src[512];
-    char sub_dst[512];
-    size_t slen = strlen(src);
-    size_t dlen = strlen(dst);
-
-    for (int i = 0; i < count; i++) {
-        if (strcmp(names[i], ".") == 0 || strcmp(names[i], "..") == 0)
-            continue;
-
-        if (slen == 1 && src[0] == '/')
-            snprintf(sub_src, sizeof(sub_src), "/%s", names[i]);
-        else if (src[slen - 1] == '/')
-            snprintf(sub_src, sizeof(sub_src), "%s%s", src, names[i]);
-        else
-            snprintf(sub_src, sizeof(sub_src), "%s/%s", src, names[i]);
-
-        if (dlen == 1 && dst[0] == '/')
-            snprintf(sub_dst, sizeof(sub_dst), "/%s", names[i]);
-        else if (dst[dlen - 1] == '/')
-            snprintf(sub_dst, sizeof(sub_dst), "%s%s", dst, names[i]);
-        else
-            snprintf(sub_dst, sizeof(sub_dst), "%s/%s", dst, names[i]);
-
-        if (copy_path(sub_src, sub_dst) != 0)
-            ret = 1;
-    }
-
-    return ret;
-}
-
-static int copy_path(const char *src, const char *dst)
-{
-    struct stat st;
-    if (stat(src, &st) != 0) {
-        fprintf(stderr, "cp: cannot stat '%s': %s\n", src, strerror(errno));
-        return 1;
-    }
-
-    if (S_ISDIR(st.st_mode)) {
-        if (!g_opt_recursive) {
-            fprintf(stderr, "cp: -r not specified; omitting directory '%s'\n", src);
-            return 1;
-        }
-        return copy_directory(src, dst);
-    }
-
-    return copy_file(src, dst);
 }
 
 int main(int argc, char **argv)
@@ -165,8 +48,11 @@ int main(int argc, char **argv)
                 }
             }
         } else {
-            if (op_count < 64)
-                operands[op_count++] = argv[i];
+            if (op_count >= 64) {
+                fprintf(stderr, "cp: too many operands\n");
+                return 1;
+            }
+            operands[op_count++] = argv[i];
         }
     }
 
@@ -185,7 +71,7 @@ int main(int argc, char **argv)
     }
 
     int ret = 0;
-    char target_path[512];
+    char target_path[PATH_MAX];
 
     for (int i = 0; i < op_count - 1; i++) {
         const char *src = operands[i];
@@ -193,17 +79,15 @@ int main(int argc, char **argv)
 
         if (dst_is_dir) {
             const char *bname = get_basename(src);
-            size_t dlen = strlen(dest);
-            if (dlen == 1 && dest[0] == '/')
-                snprintf(target_path, sizeof(target_path), "/%s", bname);
-            else if (dest[dlen - 1] == '/')
-                snprintf(target_path, sizeof(target_path), "%s%s", dest, bname);
-            else
-                snprintf(target_path, sizeof(target_path), "%s/%s", dest, bname);
+            if (coreutils_make_child_path(target_path, sizeof(target_path), dest, bname) != 0) {
+                fprintf(stderr, "cp: target path too long for '%s'\n", src);
+                ret = 1;
+                continue;
+            }
             final_dst = target_path;
         }
 
-        if (copy_path(src, final_dst) != 0)
+        if (coreutils_copy_path("cp", src, final_dst, g_opt_recursive, 0) != 0)
             ret = 1;
     }
 
