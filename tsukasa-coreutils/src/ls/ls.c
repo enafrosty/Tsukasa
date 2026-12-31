@@ -20,6 +20,8 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <limits.h>
+#include <time.h>
 
 #define MAX_DIR_ENTRIES 256
 #define COLOR_RESET   "\x1b[0m"
@@ -30,6 +32,8 @@
 static int g_opt_all = 0;
 static int g_opt_long = 0;
 static int g_opt_human = 0;
+static int g_opt_numeric = 0;
+static int g_color = 0;
 
 static int cmp_names(const void *a, const void *b)
 {
@@ -40,7 +44,15 @@ static int cmp_names(const void *a, const void *b)
 
 static void format_mode(mode_t mode, char *out)
 {
-    out[0] = S_ISDIR(mode) ? 'd' : (S_ISCHR(mode) ? 'c' : (S_ISSOCK(mode) ? 's' : '-'));
+    switch (mode & S_IFMT) {
+    case S_IFDIR: out[0] = 'd'; break;
+    case S_IFLNK: out[0] = 'l'; break;
+    case S_IFCHR: out[0] = 'c'; break;
+    case S_IFBLK: out[0] = 'b'; break;
+    case S_IFIFO: out[0] = 'p'; break;
+    case S_IFSOCK: out[0] = 's'; break;
+    default: out[0] = '-'; break;
+    }
     out[1] = (mode & S_IRUSR) ? 'r' : '-';
     out[2] = (mode & S_IWUSR) ? 'w' : '-';
     out[3] = (mode & S_IXUSR) ? 'x' : '-';
@@ -50,6 +62,9 @@ static void format_mode(mode_t mode, char *out)
     out[7] = (mode & S_IROTH) ? 'r' : '-';
     out[8] = (mode & S_IWOTH) ? 'w' : '-';
     out[9] = (mode & S_IXOTH) ? 'x' : '-';
+    if (mode & S_ISUID) out[3] = (mode & S_IXUSR) ? 's' : 'S';
+    if (mode & S_ISGID) out[6] = (mode & S_IXGRP) ? 's' : 'S';
+    if (mode & S_ISVTX) out[9] = (mode & S_IXOTH) ? 't' : 'T';
     out[10] = '\0';
 }
 
@@ -82,43 +97,97 @@ static const char *get_color(mode_t mode)
     return "";
 }
 
+static void format_id(const char *database, unsigned id, char *out, size_t cap)
+{
+    snprintf(out, cap, "%u", id);
+    if (g_opt_numeric)
+        return;
+
+    FILE *fp = fopen(database, "r");
+    if (!fp)
+        return;
+    char line[512];
+    while (fgets(line, sizeof(line), fp)) {
+        if (!strchr(line, '\n') && !feof(fp)) {
+            int c;
+            while ((c = fgetc(fp)) != EOF && c != '\n') {}
+            continue;
+        }
+        if (line[0] == '#')
+            continue;
+        char *name_end = strchr(line, ':');
+        if (!name_end || name_end == line || (size_t)(name_end - line) >= cap)
+            continue;
+        char *field = strchr(name_end + 1, ':');
+        if (!field)
+            continue;
+        char *end = strchr(++field, ':');
+        if (!end)
+            continue;
+        *end = '\0';
+        if (strcmp(field, out) == 0) {
+            *name_end = '\0';
+            strcpy(out, line);
+            break;
+        }
+    }
+    fclose(fp);
+}
+
 static int print_entry(const char *full_path, const char *name)
 {
     struct stat st;
-    if (stat(full_path, &st) != 0) {
-        memset(&st, 0, sizeof(st));
+    if (lstat(full_path, &st) != 0) {
+        fprintf(stderr, "ls: cannot inspect '%s': %s\n", full_path, strerror(errno));
+        return 1;
     }
 
-    const char *color = get_color(st.st_mode);
+    const char *color = g_color ? get_color(st.st_mode) : "";
     const char *reset = color[0] ? COLOR_RESET : "";
-
-    if (g_opt_long) {
-        char mode_str[12];
-        char size_str[16];
-        format_mode(st.st_mode, mode_str);
-        format_size(st.st_size, size_str, sizeof(size_str));
-        printf("%s %2lu root root %s %s%s%s\n",
-               mode_str, (unsigned long)st.st_nlink, size_str,
-               color, name, reset);
-    } else {
+    if (!g_opt_long) {
         printf("%s%s%s  ", color, name, reset);
+        return 0;
     }
+
+    char mode_str[11], size_str[24], owner[64], group[64], date[32];
+    struct tm tm;
+    format_mode(st.st_mode, mode_str);
+    format_size(st.st_size, size_str, sizeof(size_str));
+    format_id("/etc/passwd", (unsigned)st.st_uid, owner, sizeof(owner));
+    format_id("/etc/group", (unsigned)st.st_gid, group, sizeof(group));
+    if (!localtime_r(&st.st_mtime, &tm) ||
+        !strftime(date, sizeof(date), "%Y-%m-%d %H:%M", &tm))
+        snprintf(date, sizeof(date), "%ld", (long)st.st_mtime);
+    printf("%s %2lu %s %s %s %s %s%s%s", mode_str, (unsigned long)st.st_nlink,
+           owner, group, size_str, date, color, name, reset);
+    if (S_ISLNK(st.st_mode)) {
+        char target[PATH_MAX + 1];
+        ssize_t n = readlink(full_path, target, sizeof(target));
+        if (n < 0 || (size_t)n >= sizeof(target)) {
+            putchar('\n');
+            fprintf(stderr, "ls: cannot read link '%s'\n", full_path);
+            return 1;
+        }
+        target[n] = '\0';
+        printf(" -> %s", target);
+    }
+    putchar('\n');
     return 0;
 }
 
 static int list_path(const char *path, int multi)
 {
     struct stat st;
-    if (stat(path, &st) != 0) {
+    if ((g_opt_long ? lstat(path, &st) : stat(path, &st)) != 0) {
         fprintf(stderr, "ls: cannot access '%s': %s\n", path, strerror(errno));
         return 1;
     }
 
     if (!S_ISDIR(st.st_mode)) {
-        print_entry(path, path);
+        int rc = print_entry(path, path);
         if (!g_opt_long)
             printf("\n");
-        return 0;
+        return rc;
     }
 
     if (multi)
@@ -141,30 +210,32 @@ static int list_path(const char *path, int multi)
 
     qsort(sorted, (size_t)valid, sizeof(const char *), cmp_names);
 
-    char full_buf[512];
+    char full_buf[PATH_MAX];
     size_t plen = strlen(path);
-
+    int result = 0;
     for (int i = 0; i < valid; i++) {
-        if (plen == 1 && path[0] == '/')
-            snprintf(full_buf, sizeof(full_buf), "/%s", sorted[i]);
-        else if (path[plen - 1] == '/')
-            snprintf(full_buf, sizeof(full_buf), "%s%s", path, sorted[i]);
-        else
-            snprintf(full_buf, sizeof(full_buf), "%s/%s", path, sorted[i]);
-
-        print_entry(full_buf, sorted[i]);
+        int n = snprintf(full_buf, sizeof(full_buf), "%s%s%s", path,
+                         plen && path[plen - 1] == '/' ? "" : "/", sorted[i]);
+        if (n < 0 || (size_t)n >= sizeof(full_buf)) {
+            fprintf(stderr, "ls: path too long below '%s'\n", path);
+            result = 1;
+            continue;
+        }
+        if (print_entry(full_buf, sorted[i]) != 0)
+            result = 1;
     }
 
     if (!g_opt_long && valid > 0)
         printf("\n");
 
-    return 0;
+    return result;
 }
 
 int main(int argc, char **argv)
 {
     const char *targets[64];
     int target_count = 0;
+    g_color = isatty(STDOUT_FILENO);
 
     for (int i = 1; i < argc; i++) {
         if (argv[i][0] == '-' && argv[i][1] != '\0') {
@@ -173,6 +244,8 @@ int main(int argc, char **argv)
                     g_opt_all = 1;
                 else if (argv[i][j] == 'l')
                     g_opt_long = 1;
+                else if (argv[i][j] == 'n')
+                    g_opt_numeric = g_opt_long = 1;
                 else if (argv[i][j] == 'h')
                     g_opt_human = 1;
                 else {
