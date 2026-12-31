@@ -874,6 +874,27 @@ static long sys_fcntl(long fd, long cmd, long arg, long a4, long a5, long a6)
     return mux_fs(FS_CMD_FCNTL, fd, cmd, arg);
 }
 
+static long sys_uname(long buf, long a2, long a3, long a4, long a5, long a6)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    struct utsname {
+        char sysname[65], nodename[65], release[65];
+        char version[65], machine[65], domainname[65];
+    };
+    _Static_assert(sizeof(struct utsname) == 6 * 65, "x86_64 uname ABI");
+    static const struct utsname identity = {
+        .sysname = "Tsukasa",
+        .nodename = "localhost",
+        .release = "1.0",
+        .version = "Tsukasa 1.0-alpha",
+        .machine = "x86_64",
+    };
+    if (!user_ok(buf, sizeof(identity), 1))
+        return -EFAULT;
+    *(struct utsname *)(uintptr_t)buf = identity;
+    return 0;
+}
+
 static long sys_getcwd(long buf, long size, long a3, long a4, long a5, long a6)
 {
     (void)a3; (void)a4; (void)a5; (void)a6;
@@ -1619,6 +1640,7 @@ static const syscall_fn_t syscall_table[SYSCALL_TABLE_SIZE] = {
     [60] = sys_exit,
     [61] = sys_wait4,
     [62] = sys_kill,
+    [63] = sys_uname,
     [67] = sys_shm_detach,
     [72] = sys_fcntl,
     [73] = sys_flock,

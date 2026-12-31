@@ -22,6 +22,7 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/utsname.h>
 #include <sys/ioctl.h>
 #include <sys/poll.h>
 #include <signal.h>
@@ -766,10 +767,36 @@ static int test_interactive_pty_job_control_and_tab(void)
     return 0;
 }
 
+static int test_uname(void)
+{
+    char out[512], err[128], expected[512];
+    int rc = -1;
+    struct utsname info;
+    memset(&info, 0xff, sizeof(info));
+    if (uname(NULL) != -1 || errno != EFAULT || uname(&info) != 0 ||
+        memcmp(info.sysname, "Tsukasa", 8) || memcmp(info.machine, "x86_64", 7) ||
+        !info.release[0] || !info.version[0] || info.domainname[64] != 0 ||
+        info.nodename[64] || info.release[64] || info.version[64]) {
+        TSK_TEST_FAIL("tsh", "uname", "unexpected kernel identity or errno");
+        return 1;
+    }
+    snprintf(expected, sizeof(expected), "%s %s %s %s %s GNU/%s\n",
+             info.sysname, info.nodename, info.release, info.version, info.machine, info.sysname);
+    if (run_tsh_capture("/bin/uname -a", out, sizeof(out), err, sizeof(err), &rc) != 0 ||
+        rc != 0 || strcmp(out, expected) != 0 || err[0]) {
+        TSK_TEST_FAIL("tsh", "uname", "uname -a differs from kernel identity");
+        return 1;
+    }
+    TSK_TEST_PASS("tsh", "uname");
+    return 0;
+}
+
 int main(void)
 {
     int passed = 0;
-    int total = 7;
+    int total = 8;
+
+    if (test_uname() == 0) passed++;
 
     if (test_expansions() == 0) passed++;
     if (test_quoting_arith_cmdsub() == 0) passed++;

@@ -63,6 +63,7 @@
 #define SYS_exit           60
 #define SYS_wait4          61
 #define SYS_kill           62
+#define SYS_uname          63
 #define SYS_shm_detach     67
 #define SYS_fcntl          72
 #define SYS_flock          73

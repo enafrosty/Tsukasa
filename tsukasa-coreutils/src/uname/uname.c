@@ -16,13 +16,7 @@
 
 #include <stdio.h>
 #include <string.h>
-
-#define SYS_NAME    "Tsukasa"
-#define NODE_NAME   "localhost"
-#define RELEASE     "1.0"
-#define VERSION     "Tsukasa 1.0-alpha"
-#define MACHINE     "x86_64"
-#define OS_NAME     "GNU/Tsukasa"
+#include <sys/utsname.h>
 
 static void print_usage(const char *prog)
 {
@@ -70,35 +64,41 @@ int main(int argc, char **argv)
     if (!opt_s && !opt_n && !opt_r && !opt_v && !opt_m && !opt_o)
         opt_s = 1;
 
+    struct utsname info;
+    if (uname(&info) < 0) {
+        perror("uname");
+        return 1;
+    }
+
     int printed = 0;
     if (opt_s) {
         if (printed) putchar(' ');
-        fputs(SYS_NAME, stdout);
+        fputs(info.sysname, stdout);
         printed = 1;
     }
     if (opt_n) {
         if (printed) putchar(' ');
-        fputs(NODE_NAME, stdout);
+        fputs(info.nodename, stdout);
         printed = 1;
     }
     if (opt_r) {
         if (printed) putchar(' ');
-        fputs(RELEASE, stdout);
+        fputs(info.release, stdout);
         printed = 1;
     }
     if (opt_v) {
         if (printed) putchar(' ');
-        fputs(VERSION, stdout);
+        fputs(info.version, stdout);
         printed = 1;
     }
     if (opt_m) {
         if (printed) putchar(' ');
-        fputs(MACHINE, stdout);
+        fputs(info.machine, stdout);
         printed = 1;
     }
     if (opt_o) {
         if (printed) putchar(' ');
-        fputs(OS_NAME, stdout);
+        printf("GNU/%s", info.sysname);
         printed = 1;
     }
 
