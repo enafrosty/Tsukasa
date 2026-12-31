@@ -1889,6 +1889,13 @@ static int is_vanilla_test(const char *bin_path)
 }
 
 static const char * const g_test_binaries[] = {
+#ifdef HOSTED_TESTS
+    "/bin/HSTC.ELF",
+    "/bin/HSTPIE.ELF",
+    "/bin/HSTCXX.ELF",
+    "/bin/HSTTHR.ELF",
+    "/bin/HSTLIB.ELF",
+#endif
     "/bin/TCRT0.ELF",
     "/bin/TSYSC.ELF",
     "/bin/TLIBC.ELF",
@@ -1968,6 +1975,13 @@ int main(int argc, char **argv)
         } else if (!TSK_WIFEXITED(status) || TSK_WEXITSTATUS(status) != 0) {
             dprintf(1, "[TEST] %s.execution FAIL: unexpected wait status 0x%x\n",
                     bin_path, (unsigned)status);
+#ifdef HOSTED_TESTS
+        } else if (str_eq_local(bin_path, "/bin/HSTC.ELF") ||
+                   str_eq_local(bin_path, "/bin/HSTPIE.ELF") ||
+                   str_eq_local(bin_path, "/bin/HSTCXX.ELF") ||
+                   str_eq_local(bin_path, "/bin/HSTTHR.ELF")) {
+            dprintf(1, "[TEST] %s.execution PASS\n", bin_path);
+#endif
         }
     }
 

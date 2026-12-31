@@ -34,6 +34,23 @@ Use `--sysroot` to seed a fresh prefix with a separate target sysroot,
 including headers, startup objects and libraries, in place of the stubs.
 That path requires independent runtime verification.
 
+## Guest runtime checks
+
+Use a compiler prefix containing real mlibc, its dynamic loader and the
+LLVM shared runtimes. The default bootstrap cannot run these tests. The
+guest kernel needs Linux-compatible openat and newfstatat.
+
+```sh
+make hosted-check HOSTED_PREFIX=/path/to/x86_64-tsukasa
+```
+
+This builds a separate image in `build/hosted` and runs the regression
+suite plus dynamically linked C, C++ exception and thread and shared-library probes.
+The libc program checks environment variables, decimal formatting,
+dlopen, directory enumeration, realpath, terminal settings and pthread
+synchronization with thread-local errno. Inspect `build/hosted/guest.log`
+for individual results. The test requires QEMU and qemu-img.
+
 ## What verification covers
 
 The checks trace C11 and C++17 headers, link C17 and C++20 programs,

@@ -141,6 +141,7 @@ int  vfs_sync_fd(int fd);
 int vfs_open(const char *path);
 int vfs_open_flags(const char *path, int flags);
 int vfs_open_flags_mode(const char *path, int flags, int mode);
+int vfs_openat(long dirfd, const char *path, unsigned long linux_flags, int mode);
 int vfs_create(const char *path);
 int vfs_mkdir(const char *path, int mode);
 int vfs_unlink(const char *path);

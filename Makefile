@@ -287,6 +287,23 @@ ports: vanilla
 libc-tests: libc
 	$(MAKE) TOOLCHAIN=$(TOOLCHAIN) -C tsukasa-libc all check
 
+# Keep the diagnostic sysroot, test runner and ISO separate from normal builds.
+.PHONY: hosted-check
+hosted-check:
+	@test -n "$(HOSTED_PREFIX)" && test -f "$(HOSTED_PREFIX)/sysroot/usr/lib/ld.so" || \
+	    { echo "HOSTED_PREFIX must point to a toolchain with an external loader"; exit 1; }
+	$(MAKE) TEST_RUNNER=regression HOSTED_TESTS=1 INITRD_DIR=build/hosted/initrd \
+	    INITRD_TAR=build/hosted/initrd.tar INITRD_IMG=build/hosted/initrd.tar.lz4 \
+	    ISO_DIR=build/hosted/iso ISO_IMAGE=build/hosted/tsukasa.iso iso-x86_64
+	SKIP_BUILD=1 TSUKASA_ENDURANCE=0 bash scripts/test/run-guest-tests.sh \
+	    build/hosted/tsukasa.iso build/hosted/guest.log
+	@for name in decimal environment dlopen directory realpath termios pthread_tls; do \
+	    grep -aFq "[TEST] hosted.$$name PASS" build/hosted/guest.log || exit 1; \
+	done
+	@for name in HSTC HSTPIE HSTCXX HSTTHR; do \
+	    grep -aFq "[TEST] /bin/$$name.ELF.execution PASS" build/hosted/guest.log || exit 1; \
+	done
+
 ifeq ($(TEST_RUNNER),endurance)
 tsukasa-libc/tests/test_endurance.elf: libc
 	$(MAKE) TOOLCHAIN=$(TOOLCHAIN) -C tsukasa-libc tests/test_endurance.elf
@@ -297,7 +314,7 @@ $(INITRD_BIN)/TESTDRV.ELF: tsukasa-libc/tests/test_endurance.elf FORCE
 else
 $(INITRD_BIN)/TESTDRV.ELF: user/cli/testdrv.c $(SDK_OBJS) user/crt/tsukasa_app.ld $(SDK_FLAGS_STAMP) FORCE
 	@mkdir -p $(INITRD_BIN)
-	$(SDK_CC) $(SDK_CFLAGS) -c -o user/cli/testdrv.o $<
+	$(SDK_CC) $(SDK_CFLAGS) $(if $(filter 1,$(HOSTED_TESTS)),-DHOSTED_TESTS) -c -o user/cli/testdrv.o $<
 	$(LD) -m elf_x86_64 -T user/crt/tsukasa_app.ld -nostdlib \
 	    -o $@ user/crt/crt0.o user/cli/testdrv.o user/crt/syscalls.o user/crt/stdio_lite.o
 endif
@@ -459,6 +476,9 @@ $(INITRD_IMG): apps limine-artifacts bootblob.bin $(LZ4PACK)
 	cp vanilla/assets/wallpaper.png vanilla/assets/wallpaper.bmp $(INITRD_DIR)/usr/share/vanilla/
 	cp vanilla/supervisor/services.conf $(INITRD_DIR)/etc/services.conf
 	cp $(LIMINE_DIR)/BOOTX64.EFI $(LIMINE_DIR)/limine-bios.sys bootblob.bin $(INITRD_DIR)/usr/share/limine/
+ifeq ($(HOSTED_TESTS),1)
+	bash toolchain/tests/stage_runtime.sh "$(HOSTED_PREFIX)" "$(INITRD_DIR)"
+endif
 	tar --numeric-owner --format=ustar -C $(INITRD_DIR) -cf $(INITRD_TAR) .
 	@if command -v lz4 >/dev/null 2>&1; then \
 	    lz4 -f -9 $(INITRD_TAR) $@; \

@@ -1,0 +1,116 @@
+/*
+ * Project Tsukasa - Hosted libc and threading guest tests
+ *
+ * Copyright (C) 2025-2026 frosty (@enafrosty) and Project Tsukasa contributors.
+ *
+ * Project Tsukasa was created and is maintained by frosty (@enafrosty).
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the
+ * Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version. See the top-level LICENSE file.
+ *
+ * This program is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ */
+
+
+#include <dirent.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <termios.h>
+#include <unistd.h>
+
+static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+static int ready;
+
+static void *worker(void *token)
+{
+    if (pthread_mutex_lock(&mutex))
+        return NULL;
+    ready = 1;
+    pthread_cond_signal(&cond);
+    pthread_mutex_unlock(&mutex);
+    errno = ENOENT;
+    return token;
+}
+
+static int check_threads(void)
+{
+    pthread_t thread;
+    int token;
+    void *result = NULL;
+
+    if (pthread_mutex_lock(&mutex))
+        return 0;
+    if (pthread_create(&thread, NULL, worker, &token)) {
+        pthread_mutex_unlock(&mutex);
+        return 0;
+    }
+    errno = EDOM;
+    while (!ready) {
+        if (pthread_cond_wait(&cond, &mutex)) {
+            pthread_mutex_unlock(&mutex);
+            return 0;
+        }
+    }
+    pthread_mutex_unlock(&mutex);
+    return pthread_join(thread, &result) == 0 && result == &token && errno == EDOM;
+}
+
+static int check_library(void)
+{
+    void *lib = dlopen("libfoo.so", RTLD_NOW);
+    if (!lib)
+        return 0;
+    int (*add)(int, int) = dlsym(lib, "foo_add");
+    int ok = add && add(40, 2) == 42;
+    return dlclose(lib) == 0 && ok;
+}
+
+static int check_directory(void)
+{
+    DIR *dir = opendir("/bin");
+    if (!dir)
+        return 0;
+    int ok = readdir(dir) != NULL;
+    return closedir(dir) == 0 && ok;
+}
+
+static int check_path(void)
+{
+    char *path = realpath("/bin/../bin", NULL);
+    int ok = path && strcmp(path, "/bin") == 0;
+    free(path);
+    return ok;
+}
+
+static int failures;
+
+static void check(const char *name, int ok)
+{
+    if (!ok)
+        failures++;
+    dprintf(1, "[TEST] hosted.%s %s\n", name, ok ? "PASS" : "FAIL");
+}
+
+int main(void)
+{
+    char buf[32];
+    struct termios tty;
+    check("decimal", snprintf(buf, sizeof(buf), "%.2f", 1.25) == 4 &&
+                     strcmp(buf, "1.25") == 0);
+    check("environment", setenv("TSK_TEST", "active", 1) == 0 &&
+                         getenv("TSK_TEST") && strcmp(getenv("TSK_TEST"), "active") == 0);
+    check("dlopen", check_library());
+    check("directory", check_directory());
+    check("realpath", check_path());
+    check("termios", tcgetattr(0, &tty) == 0 && tcsetattr(0, TCSANOW, &tty) == 0);
+    check("pthread_tls", check_threads());
+    return failures != 0;
+}

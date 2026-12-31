@@ -83,6 +83,23 @@ static int user_str_ok(long ptr)
     return user_str_ok_len(ptr, VFS_PATH_MAX);
 }
 
+static int user_str_copy(long ptr, char *dst, size_t cap)
+{
+    uintptr_t src = (uintptr_t)ptr;
+
+    if (!dst || cap == 0 || !user_str_ok(ptr))
+        return -EFAULT;
+
+    for (size_t i = 0; i < cap; i++) {
+        if (src + i < src || !user_ok((long)(src + i), 1, 0))
+            return -EFAULT;
+        dst[i] = *(const char *)(src + i);
+        if (dst[i] == '\0')
+            return 0;
+    }
+    return -ENAMETOOLONG;
+}
+
 static long sys_futex(long uaddr, long op, long val,
                       long timeout_ptr, long uaddr2, long val3)
 {
@@ -179,6 +196,17 @@ static long sys_open(long path, long flags, long mode, long a4, long a5, long a6
     return (r == -1) ? -ENOENT : (long)r;
 }
 
+static long sys_openat(long dirfd, long path, long flags, long mode,
+                       long a5, long a6)
+{
+    (void)a5; (void)a6;
+    char path_copy[VFS_PATH_MAX];
+    int rc = user_str_copy(path, path_copy, sizeof(path_copy));
+    if (rc != 0)
+        return rc;
+    return vfs_openat(dirfd, path_copy, (unsigned long)flags, (int)mode);
+}
+
 static long sys_close(long fd, long a2, long a3, long a4, long a5, long a6)
 {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
@@ -229,6 +257,115 @@ static long sys_lstat(long path, long st, long a3, long a4, long a5, long a6)
     if (r != 0)
         return (r < -1) ? (long)r : -ENOENT;
     return copy_stat_to_user(st, &kst);
+}
+
+/* Linux x86_64 newfstatat(2) output layout used by mlibc. */
+typedef struct linux_x86_64_stat {
+    uint64_t st_dev;
+    uint64_t st_ino;
+    uint64_t st_nlink;
+    uint32_t st_mode;
+    uint32_t st_uid;
+    uint32_t st_gid;
+    uint32_t pad0;
+    uint64_t st_rdev;
+    int64_t st_size;
+    int64_t st_blksize;
+    int64_t st_blocks;
+    struct { int64_t tv_sec; int64_t tv_nsec; } st_atim;
+    struct { int64_t tv_sec; int64_t tv_nsec; } st_mtim;
+    struct { int64_t tv_sec; int64_t tv_nsec; } st_ctim;
+    int64_t unused[3];
+} linux_x86_64_stat_t;
+
+_Static_assert(sizeof(linux_x86_64_stat_t) == 144, "Linux x86_64 stat ABI size");
+_Static_assert(offsetof(linux_x86_64_stat_t, st_mode) == 24, "Linux stat st_mode offset");
+_Static_assert(offsetof(linux_x86_64_stat_t, st_rdev) == 40, "Linux stat st_rdev offset");
+_Static_assert(offsetof(linux_x86_64_stat_t, st_atim) == 72, "Linux stat st_atim offset");
+_Static_assert(offsetof(linux_x86_64_stat_t, unused) == 120, "Linux stat unused offset");
+
+#define TSK_AT_FDCWD             (-100L)
+#define TSK_AT_SYMLINK_NOFOLLOW  0x100L
+#define TSK_AT_EMPTY_PATH        0x1000L
+#ifndef EOPNOTSUPP
+#define EOPNOTSUPP 95
+#endif
+
+static long copy_linux_stat_to_user(long st_ptr, const vfs_stat_t *kst)
+{
+    linux_x86_64_stat_t out = {0};
+    uint8_t *dst = (uint8_t *)(uintptr_t)st_ptr;
+    const uint8_t *src = (const uint8_t *)&out;
+
+    out.st_dev = kst->st_dev;
+    out.st_ino = kst->st_ino;
+    out.st_nlink = kst->st_nlink;
+    out.st_mode = kst->st_mode;
+    out.st_uid = kst->st_uid;
+    out.st_gid = kst->st_gid;
+    out.st_rdev = kst->st_rdev;
+    out.st_size = (int64_t)kst->st_size;
+    out.st_blksize = (int64_t)kst->st_blksize;
+    out.st_blocks = (int64_t)kst->st_blocks;
+    out.st_atim.tv_sec = kst->st_atime;
+    out.st_mtim.tv_sec = kst->st_mtime;
+    out.st_ctim.tv_sec = kst->st_ctime;
+
+    for (size_t i = 0; i < sizeof(out); i++)
+        dst[i] = src[i];
+    return 0;
+}
+
+static long sys_newfstatat(long dirfd, long path, long st, long flags,
+                           long a5, long a6)
+{
+    (void)a5;
+    (void)a6;
+
+    if (flags & ~(TSK_AT_SYMLINK_NOFOLLOW | TSK_AT_EMPTY_PATH))
+        return -EINVAL;
+    if (!user_ok(st, (long)sizeof(linux_x86_64_stat_t), 1))
+        return -EFAULT;
+
+    int kdirfd = (int)(uint32_t)dirfd;
+    char user_path[VFS_PATH_MAX] = {0};
+    if (path) {
+        int result = user_str_copy(path, user_path, sizeof(user_path));
+        if (result != 0)
+            return result;
+    } else if (!(flags & TSK_AT_EMPTY_PATH)) {
+        return -EFAULT;
+    }
+
+    vfs_stat_t kst = {0};
+    int rc;
+    if (!user_path[0]) {
+        if (!(flags & TSK_AT_EMPTY_PATH))
+            return -ENOENT;
+        if (kdirfd == TSK_AT_FDCWD)
+            rc = vfs_stat(".", &kst);
+        else if (kdirfd < 0 || kdirfd >= PROCESS_MAX_OPEN_FILES)
+            return -EBADF;
+        else
+            rc = vfs_fstat(kdirfd, &kst);
+    } else if (user_path[0] == '/' || kdirfd == TSK_AT_FDCWD) {
+        rc = (flags & TSK_AT_SYMLINK_NOFOLLOW)
+                 ? vfs_lstat(user_path, &kst)
+                 : vfs_stat(user_path, &kst);
+    } else {
+        if (kdirfd < 0 || kdirfd >= PROCESS_MAX_OPEN_FILES)
+            return -EBADF;
+        rc = vfs_fstat(kdirfd, &kst);
+        if (rc != 0)
+            return (rc < -1) ? (long)rc : -EBADF;
+        if ((kst.st_mode & VFS_S_IFMT) != VFS_S_IFDIR)
+            return -ENOTDIR;
+        return -EOPNOTSUPP;
+    }
+
+    if (rc != 0)
+        return (rc < -1) ? (long)rc : -ENOENT;
+    return copy_linux_stat_to_user(st, &kst);
 }
 
 static long sys_access(long path, long mode, long a3, long a4, long a5, long a6)
@@ -1484,6 +1621,8 @@ static const syscall_fn_t syscall_table[SYSCALL_TABLE_SIZE] = {
     [231] = sys_exit_group,
     [232] = sys_epoll_wait,
     [233] = sys_epoll_ctl,
+    [257] = sys_openat,
+    [262] = sys_newfstatat,
     [283] = sys_timerfd_create,
     [286] = sys_timerfd_settime,
     [287] = sys_timerfd_gettime,
