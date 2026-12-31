@@ -292,6 +292,52 @@ static int test_symbolic_links(void)
     return 0;
 }
 
+static int test_large_listing(void)
+{
+    enum { FILES = 270 };
+    const char *dir = "/tmp/tsh_many";
+    char path[64], out[FILES * 6 + 16], err[256];
+    int rc = -1;
+    if (mkdir(dir, 0700) != 0) {
+        TSK_TEST_FAIL("coreutils", "large_listing", "mkdir failed");
+        return 1;
+    }
+
+    int first = FILES;
+    int failed = 0;
+    while (first > 0) {
+        snprintf(path, sizeof(path), "%s/f%03d", dir, first - 1);
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (fd < 0)
+            break;
+        first--;
+        if (close(fd) != 0) {
+            failed = 1;
+            break;
+        }
+    }
+
+    if (first != 0 || failed ||
+        run_tsh_capture("/bin/ls /tmp/tsh_many", out, sizeof(out),
+                        err, sizeof(err), &rc) != 0 || rc != 0 || err[0])
+        failed = 1;
+    for (int i = first; i < FILES; i++) {
+        if (!failed) {
+            snprintf(path, sizeof(path), "f%03d  ", i);
+            failed = strncmp(out + i * 6, path, 6) != 0;
+        }
+        snprintf(path, sizeof(path), "%s/f%03d", dir, i);
+        if (unlink(path) != 0)
+            failed = 1;
+    }
+    if (rmdir(dir) != 0 || failed || strcmp(out + FILES * 6, "\n") != 0) {
+        TSK_TEST_FAIL("coreutils", "large_listing", "setup, sorted output or cleanup failed");
+        return 1;
+    }
+    TSK_TEST_PASS("coreutils", "large_listing");
+    return 0;
+}
+
 static int test_long_listing(void)
 {
     const char *path = "/tmp/tsh_listing";
@@ -811,6 +857,7 @@ int main(void)
     int tools = 0;
     if (test_symbolic_links() == 0) tools++;
     if (test_long_listing() == 0) tools++;
-    TSK_TEST_DONE("coreutils", tools, 2);
-    return (passed == total && tools == 2) ? 0 : 1;
+    if (test_large_listing() == 0) tools++;
+    TSK_TEST_DONE("coreutils", tools, 3);
+    return (passed == total && tools == 3) ? 0 : 1;
 }

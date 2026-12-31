@@ -17,13 +17,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <errno.h>
 #include <limits.h>
 #include <time.h>
 
-#define MAX_DIR_ENTRIES 256
 #define COLOR_RESET   "\x1b[0m"
 #define COLOR_DIR     "\x1b[1;34m"
 #define COLOR_EXEC    "\x1b[1;32m"
@@ -193,37 +193,80 @@ static int list_path(const char *path, int multi)
     if (multi)
         printf("%s:\n", path);
 
-    static char raw_names[MAX_DIR_ENTRIES][64];
-    int count = list_dir(path, raw_names, MAX_DIR_ENTRIES);
-    if (count < 0) {
+    DIR *dir = opendir(path);
+    if (!dir) {
         fprintf(stderr, "ls: cannot read directory '%s': %s\n", path, strerror(errno));
         return 1;
     }
 
-    const char *sorted[MAX_DIR_ENTRIES];
-    int valid = 0;
-    for (int i = 0; i < count; i++) {
-        if (!g_opt_all && raw_names[i][0] == '.')
+    char **sorted = NULL;
+    size_t valid = 0;
+    size_t capacity = 0;
+    int result = 0;
+    struct dirent *entry;
+    for (;;) {
+        errno = 0;
+        entry = readdir(dir);
+        if (!entry) {
+            if (errno != 0) {
+                fprintf(stderr, "ls: cannot read directory '%s': %s\n", path, strerror(errno));
+                result = 1;
+            }
+            break;
+        }
+        if (!g_opt_all && entry->d_name[0] == '.')
             continue;
-        sorted[valid++] = raw_names[i];
+
+        if (valid == capacity) {
+            size_t new_capacity = capacity ? capacity * 2 : 32;
+            if (new_capacity < capacity || new_capacity > (size_t)-1 / sizeof(*sorted)) {
+                fprintf(stderr, "ls: too many entries in directory '%s'\n", path);
+                result = 1;
+                break;
+            }
+            char **new_sorted = realloc(sorted, new_capacity * sizeof(*sorted));
+            if (!new_sorted) {
+                fprintf(stderr, "ls: cannot allocate memory for directory '%s'\n", path);
+                result = 1;
+                break;
+            }
+            sorted = new_sorted;
+            capacity = new_capacity;
+        }
+
+        sorted[valid] = strdup(entry->d_name);
+        if (!sorted[valid]) {
+            fprintf(stderr, "ls: cannot allocate memory for directory '%s'\n", path);
+            result = 1;
+            break;
+        }
+        valid++;
     }
 
-    qsort(sorted, (size_t)valid, sizeof(const char *), cmp_names);
+    if (closedir(dir) != 0) {
+        fprintf(stderr, "ls: cannot close directory '%s': %s\n", path, strerror(errno));
+        result = 1;
+    }
+
+    if (valid > 1)
+        qsort(sorted, valid, sizeof(*sorted), cmp_names);
 
     char full_buf[PATH_MAX];
     size_t plen = strlen(path);
-    int result = 0;
-    for (int i = 0; i < valid; i++) {
+    for (size_t i = 0; i < valid; i++) {
         int n = snprintf(full_buf, sizeof(full_buf), "%s%s%s", path,
                          plen && path[plen - 1] == '/' ? "" : "/", sorted[i]);
         if (n < 0 || (size_t)n >= sizeof(full_buf)) {
             fprintf(stderr, "ls: path too long below '%s'\n", path);
             result = 1;
+            free(sorted[i]);
             continue;
         }
         if (print_entry(full_buf, sorted[i]) != 0)
             result = 1;
+        free(sorted[i]);
     }
+    free(sorted);
 
     if (!g_opt_long && valid > 0)
         printf("\n");
