@@ -38,6 +38,8 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 #include "../../scripts/test/tsk_test.h"
 
@@ -65,6 +67,179 @@ static int wait_child_ok(pid_t pid)
         usleep(5000);
     }
     return -1;
+}
+
+typedef struct test_linux_x86_64_stat {
+    uint64_t st_dev;
+    uint64_t st_ino;
+    uint64_t st_nlink;
+    uint32_t st_mode;
+    uint32_t st_uid;
+    uint32_t st_gid;
+    uint32_t pad0;
+    uint64_t st_rdev;
+    int64_t st_size;
+    int64_t st_blksize;
+    int64_t st_blocks;
+    struct { int64_t tv_sec; int64_t tv_nsec; } st_atim;
+    struct { int64_t tv_sec; int64_t tv_nsec; } st_mtim;
+    struct { int64_t tv_sec; int64_t tv_nsec; } st_ctim;
+    int64_t unused[3];
+} test_linux_x86_64_stat_t;
+
+_Static_assert(sizeof(test_linux_x86_64_stat_t) == 144, "Linux x86_64 stat ABI size");
+_Static_assert(offsetof(test_linux_x86_64_stat_t, st_mode) == 24, "Linux stat st_mode offset");
+_Static_assert(offsetof(test_linux_x86_64_stat_t, st_rdev) == 40, "Linux stat st_rdev offset");
+_Static_assert(offsetof(test_linux_x86_64_stat_t, st_atim) == 72, "Linux stat st_atim offset");
+_Static_assert(offsetof(test_linux_x86_64_stat_t, unused) == 120, "Linux stat unused offset");
+
+static int test_newfstatat_abi(void)
+{
+    enum {
+        TEST_AT_FDCWD = -100,
+        TEST_AT_SYMLINK_NOFOLLOW = 0x100,
+        TEST_AT_EMPTY_PATH = 0x1000,
+        TEST_EOPNOTSUPP = 95
+    };
+    const char *file_path = "/tmp/ts_nfa_file";
+    const char *link_path = "/tmp/ts_nfa_link";
+    const char *dir_path = "/tmp/ts_nfa_dir";
+    const char *failure = "setup failed";
+    int file_fd = -1;
+    int dir_fd = -1;
+    int cwd_changed = 0;
+    char saved_cwd[256];
+    test_linux_x86_64_stat_t st;
+
+    unlink(link_path);
+    unlink(file_path);
+    rmdir(dir_path);
+
+    file_fd = open(file_path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (file_fd < 0)
+        goto fail;
+    if (write(file_fd, "stat262", 7) != 7) {
+        failure = "file write failed";
+        goto fail;
+    }
+
+    memset(&st, 0xA5, sizeof(st));
+    if (__syscall4(262, 999, (int64_t)(uintptr_t)file_path,
+                   (int64_t)(uintptr_t)&st, 0) != 0) {
+        failure = "absolute path ignored dirfd / stat failed";
+        goto fail;
+    }
+    if ((st.st_mode & S_IFMT) != S_IFREG || st.st_size != 7 ||
+        st.st_nlink == 0 || st.pad0 != 0 ||
+        st.st_atim.tv_nsec != 0 || st.st_mtim.tv_nsec != 0 ||
+        st.st_ctim.tv_nsec != 0 || st.unused[0] != 0 ||
+        st.unused[1] != 0 || st.unused[2] != 0) {
+        failure = "144-byte result fields or zero padding mismatch";
+        goto fail;
+    }
+
+    if (symlink(file_path, link_path) != 0) {
+        failure = "symlink setup failed";
+        goto fail;
+    }
+    if (__syscall4(262, TEST_AT_FDCWD, (int64_t)(uintptr_t)link_path,
+                   (int64_t)(uintptr_t)&st, TEST_AT_SYMLINK_NOFOLLOW) != 0 ||
+        (st.st_mode & S_IFMT) != S_IFLNK) {
+        failure = "AT_SYMLINK_NOFOLLOW did not stat link";
+        goto fail;
+    }
+    if (__syscall4(262, TEST_AT_FDCWD, (int64_t)(uintptr_t)link_path,
+                   (int64_t)(uintptr_t)&st, 0) != 0 ||
+        (st.st_mode & S_IFMT) != S_IFREG) {
+        failure = "default symlink following failed";
+        goto fail;
+    }
+
+    if (!getcwd(saved_cwd, sizeof(saved_cwd)) || chdir("/tmp") != 0) {
+        failure = "relative path cwd setup failed";
+        goto fail;
+    }
+    cwd_changed = 1;
+    if (__syscall4(262, TEST_AT_FDCWD, (int64_t)(uintptr_t)"ts_nfa_file",
+                   (int64_t)(uintptr_t)&st, 0) != 0 || st.st_size != 7) {
+        failure = "AT_FDCWD relative lookup failed";
+        goto fail;
+    }
+    if (chdir(saved_cwd) != 0) {
+        failure = "cwd restore failed";
+        goto fail;
+    }
+    cwd_changed = 0;
+
+    memset(&st, 0, sizeof(st));
+    if (__syscall4(262, file_fd, (int64_t)(uintptr_t)"",
+                   (int64_t)(uintptr_t)&st, TEST_AT_EMPTY_PATH) != 0 ||
+        (st.st_mode & S_IFMT) != S_IFREG || st.st_size != 7) {
+        failure = "AT_EMPTY_PATH descriptor lookup failed";
+        goto fail;
+    }
+    if (__syscall4(262, file_fd, 0, (int64_t)(uintptr_t)&st,
+                   TEST_AT_EMPTY_PATH) != 0 || st.st_size != 7) {
+        failure = "null AT_EMPTY_PATH descriptor lookup failed";
+        goto fail;
+    }
+    if (__syscall4(262, TEST_AT_FDCWD, (int64_t)(uintptr_t)"",
+                   (int64_t)(uintptr_t)&st, TEST_AT_EMPTY_PATH) != 0 ||
+        (st.st_mode & S_IFMT) != S_IFDIR) {
+        failure = "AT_EMPTY_PATH cwd lookup failed";
+        goto fail;
+    }
+
+    if (__syscall4(262, TEST_AT_FDCWD, (int64_t)(uintptr_t)"",
+                   (int64_t)(uintptr_t)&st, 0) != -ENOENT ||
+        __syscall4(262, TEST_AT_FDCWD, (int64_t)(uintptr_t)file_path,
+                   (int64_t)(uintptr_t)&st, 0x4000) != -EINVAL ||
+        __syscall4(262, TEST_AT_FDCWD,
+                   (int64_t)(uintptr_t)0xFFFFFFFF80000000ULL,
+                   (int64_t)(uintptr_t)&st, 0) != -EFAULT ||
+        __syscall4(262, TEST_AT_FDCWD, (int64_t)(uintptr_t)file_path,
+                   (int64_t)(uintptr_t)0xFFFFFFFF80000000ULL, 0) != -EFAULT ||
+        __syscall4(262, TEST_AT_FDCWD, 0, (int64_t)(uintptr_t)&st, 0) != -EFAULT) {
+        failure = "invalid path, output pointer, or flags accepted";
+        goto fail;
+    }
+
+    if (mkdir(dir_path, 0755) != 0) {
+        failure = "directory setup failed";
+        goto fail;
+    }
+    dir_fd = open(dir_path, O_RDONLY | O_DIRECTORY);
+    if (dir_fd < 0 ||
+        __syscall4(262, dir_fd, (int64_t)(uintptr_t)"child",
+                   (int64_t)(uintptr_t)&st, 0) != -TEST_EOPNOTSUPP ||
+        __syscall4(262, file_fd, (int64_t)(uintptr_t)"child",
+                   (int64_t)(uintptr_t)&st, 0) != -ENOTDIR ||
+        __syscall4(262, 999, (int64_t)(uintptr_t)"child",
+                   (int64_t)(uintptr_t)&st, 0) != -EBADF) {
+        failure = "dirfd error distinction failed";
+        goto fail;
+    }
+
+    close(dir_fd);
+    close(file_fd);
+    unlink(link_path);
+    unlink(file_path);
+    rmdir(dir_path);
+    TSK_TEST_PASS("syscalls", "newfstatat_abi");
+    return 0;
+
+fail:
+    if (cwd_changed)
+        (void)chdir(saved_cwd);
+    if (dir_fd >= 0)
+        close(dir_fd);
+    if (file_fd >= 0)
+        close(file_fd);
+    unlink(link_path);
+    unlink(file_path);
+    rmdir(dir_path);
+    TSK_TEST_FAIL("syscalls", "newfstatat_abi", failure);
+    return 1;
 }
 
 enum {
@@ -578,7 +753,7 @@ static int real_main(int argc, char **argv, char **envp)
         return run_worker_pty_job(argv[2]);
 
     int passed = 0;
-    int total = 43;
+    int total = 44;
 
     /* Test 1: Stack frame alignment (rsp % 16 == 8 on function entry). */
     if ((s_entry_rsp & 0xF) != 8) {
@@ -586,6 +761,10 @@ static int real_main(int argc, char **argv, char **envp)
         return 1;
     }
     TSK_TEST_PASS("syscalls", "stack_alignment");
+    passed++;
+
+    if (test_newfstatat_abi() != 0)
+        return 89;
     passed++;
 
     /* Test 2: Process telemetry (0-argument syscalls). */
