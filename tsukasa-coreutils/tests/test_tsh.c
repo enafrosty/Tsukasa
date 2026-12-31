@@ -195,6 +195,38 @@ static int pty_wait_for(int mfd, char *acc, size_t acc_cap, size_t *acc_len,
     return strstr(acc, needle) != NULL;
 }
 
+static int test_path_components(void)
+{
+    static const struct {
+        const char *command;
+        const char *output;
+    } cases[] = {
+        { "/bin/basename /one//two.txt/// .txt", "two\n" },
+        { "/bin/basename name name", "name\n" },
+        { "/bin/basename ////", "/\n" },
+        { "/bin/basename -- -file", "-file\n" },
+        { "/bin/dirname /one//two///", "/one\n" },
+        { "/bin/dirname /one", "/\n" },
+        { "/bin/dirname ////", "/\n" },
+        { "/bin/dirname 'two words'", ".\n" },
+        { "/bin/basename", NULL },
+        { "/bin/dirname", NULL },
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char out[128], err[128];
+        int rc = -1;
+        if (run_tsh_capture(cases[i].command, out, sizeof(out), err, sizeof(err), &rc) ||
+            (cases[i].output ? rc != 0 || err[0] || strcmp(out, cases[i].output) != 0
+                             : rc <= 0 || out[0] || !err[0])) {
+            TSK_TEST_FAIL("tsh", "path_components", cases[i].command);
+            return 1;
+        }
+    }
+    TSK_TEST_PASS("tsh", "path_components");
+    return 0;
+}
+
 static int test_expansions(void)
 {
     char out[1024], err[512];
@@ -851,6 +883,9 @@ int main(void)
     if (test_control_flow_and_funcs() == 0) passed++;
     if (test_builtins_traps_and_bg() == 0) passed++;
     if (test_interactive_pty_job_control_and_tab() == 0) passed++;
+
+    total++;
+    if (test_path_components() == 0) passed++;
 
     TSK_TEST_DONE("tsh", passed, total);
 
