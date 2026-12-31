@@ -83,6 +83,23 @@ static int user_str_ok(long ptr)
     return user_str_ok_len(ptr, VFS_PATH_MAX);
 }
 
+static int user_str_copy(long ptr, char *dst, size_t cap)
+{
+    uintptr_t src = (uintptr_t)ptr;
+
+    if (!dst || cap == 0 || !user_str_ok(ptr))
+        return -EFAULT;
+
+    for (size_t i = 0; i < cap; i++) {
+        if (src + i < src || !user_ok((long)(src + i), 1, 0))
+            return -EFAULT;
+        dst[i] = *(const char *)(src + i);
+        if (dst[i] == '\0')
+            return 0;
+    }
+    return -ENAMETOOLONG;
+}
+
 static long sys_futex(long uaddr, long op, long val,
                       long timeout_ptr, long uaddr2, long val3)
 {
@@ -177,6 +194,17 @@ static long sys_open(long path, long flags, long mode, long a4, long a5, long a6
     if (!user_str_ok(path)) return -EFAULT;
     int r = vfs_open_flags_mode((const char *)(uintptr_t)path, (int)flags, (int)mode);
     return (r == -1) ? -ENOENT : (long)r;
+}
+
+static long sys_openat(long dirfd, long path, long flags, long mode,
+                       long a5, long a6)
+{
+    (void)a5; (void)a6;
+    char path_copy[VFS_PATH_MAX];
+    int rc = user_str_copy(path, path_copy, sizeof(path_copy));
+    if (rc != 0)
+        return rc;
+    return vfs_openat(dirfd, path_copy, (unsigned long)flags, (int)mode);
 }
 
 static long sys_close(long fd, long a2, long a3, long a4, long a5, long a6)
@@ -1471,6 +1499,7 @@ static const syscall_fn_t syscall_table[SYSCALL_TABLE_SIZE] = {
     [231] = sys_exit_group,
     [232] = sys_epoll_wait,
     [233] = sys_epoll_ctl,
+    [257] = sys_openat,
     [283] = sys_timerfd_create,
     [286] = sys_timerfd_settime,
     [287] = sys_timerfd_gettime,

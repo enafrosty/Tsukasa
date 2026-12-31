@@ -2814,7 +2814,7 @@ static int vfs_install_fd(process_t *proc, vfs_file_t *f)
     return -EMFILE;
 }
 
-int vfs_open_flags_mode(const char *path, int flags, int mode)
+static int vfs_open_with_mode(const char *path, int flags, int mode)
 {
     process_t *proc = vfs_current_process();
     vfs_mount_t *m = NULL;
@@ -2867,7 +2867,7 @@ int vfs_open_flags_mode(const char *path, int flags, int mode)
     kstrncpy(f->abs_path, abs, VFS_PATH_MAX);
 
     uint32_t um = vfs_current_umask(proc);
-    uint32_t create_mode = ((uint32_t)(mode ? mode : 0666) & ~um) & 07777U;
+    uint32_t create_mode = ((uint32_t)mode & ~um) & 07777U;
 
     switch (m->backend) {
     case VFS_BACKEND_TMPFS:
@@ -3139,6 +3139,110 @@ int vfs_open_flags_mode(const char *path, int flags, int mode)
         spin_unlock_irqrestore(&fs->lock, fdflags);
     }
     return fd;
+}
+
+int vfs_open_flags_mode(const char *path, int flags, int mode)
+{
+    return vfs_open_with_mode(path, flags, mode ? mode : 0666);
+}
+
+/* Linux x86_64 openat(2) flags. Keep this translation separate from the
+ * historical Tsukasa SYS_open flag values. */
+#define LINUX_OPEN_O_ACCMODE  0x00000003UL
+#define LINUX_OPEN_O_WRONLY   0x00000001UL
+#define LINUX_OPEN_O_RDWR     0x00000002UL
+#define LINUX_OPEN_O_CREAT    0x00000040UL
+#define LINUX_OPEN_O_EXCL     0x00000080UL
+#define LINUX_OPEN_O_NOCTTY   0x00000100UL
+#define LINUX_OPEN_O_TRUNC    0x00000200UL
+#define LINUX_OPEN_O_APPEND   0x00000400UL
+#define LINUX_OPEN_O_NONBLOCK 0x00000800UL
+#define LINUX_OPEN_O_LARGEFILE 0x00008000UL
+#define LINUX_OPEN_O_DIRECTORY 0x00010000UL
+#define LINUX_OPEN_O_NOFOLLOW 0x00020000UL
+#define LINUX_OPEN_O_CLOEXEC  0x00080000UL
+#define LINUX_OPEN_AT_FDCWD   (-100L)
+#define VFS_EOPNOTSUPP        95
+
+static int vfs_linux_open_flags(unsigned long linux_flags, int *vfs_flags)
+{
+    const unsigned long supported = LINUX_OPEN_O_ACCMODE |
+                                    LINUX_OPEN_O_CREAT |
+                                    LINUX_OPEN_O_EXCL |
+                                    LINUX_OPEN_O_NOCTTY |
+                                    LINUX_OPEN_O_TRUNC |
+                                    LINUX_OPEN_O_APPEND |
+                                    LINUX_OPEN_O_NONBLOCK |
+                                    LINUX_OPEN_O_LARGEFILE |
+                                    LINUX_OPEN_O_DIRECTORY |
+                                    LINUX_OPEN_O_NOFOLLOW |
+                                    LINUX_OPEN_O_CLOEXEC;
+    unsigned long access_mode = linux_flags & LINUX_OPEN_O_ACCMODE;
+    int flags = 0;
+
+    if (!vfs_flags || (linux_flags & ~supported) != 0)
+        return -EINVAL;
+
+    switch (access_mode) {
+    case 0:
+        flags |= VFS_O_RDONLY;
+        break;
+    case LINUX_OPEN_O_WRONLY:
+        flags |= VFS_O_WRONLY;
+        break;
+    case LINUX_OPEN_O_RDWR:
+        flags |= VFS_O_RDWR;
+        break;
+    default:
+        return -EINVAL;
+    }
+
+    if (linux_flags & LINUX_OPEN_O_CREAT) flags |= VFS_O_CREAT;
+    if (linux_flags & LINUX_OPEN_O_EXCL) flags |= VFS_O_EXCL;
+    if (linux_flags & LINUX_OPEN_O_TRUNC) flags |= VFS_O_TRUNC;
+    if (linux_flags & LINUX_OPEN_O_APPEND) flags |= VFS_O_APPEND;
+    if (linux_flags & LINUX_OPEN_O_NONBLOCK) flags |= VFS_O_NONBLOCK;
+    if (linux_flags & LINUX_OPEN_O_DIRECTORY) flags |= VFS_O_DIRECTORY;
+    if (linux_flags & LINUX_OPEN_O_NOFOLLOW) flags |= VFS_O_NOFOLLOW;
+    if (linux_flags & LINUX_OPEN_O_CLOEXEC) flags |= VFS_O_CLOEXEC;
+
+    /* O_NOCTTY has no effect for this VFS, and O_LARGEFILE is redundant on
+     * the supported x86_64 ABI. */
+    *vfs_flags = flags;
+    return 0;
+}
+
+int vfs_openat(long dirfd, const char *path, unsigned long linux_flags, int mode)
+{
+    int dirfd32 = (int)(uint32_t)dirfd;
+    int flags = 0;
+    int rc = vfs_linux_open_flags(linux_flags, &flags);
+    if (rc != 0)
+        return rc;
+    if (!path || !path[0])
+        return -ENOENT;
+    if ((flags & VFS_O_CREAT) && (flags & VFS_O_DIRECTORY))
+        return -EINVAL;
+
+    /* Absolute paths ignore dirfd, including an otherwise invalid fd. */
+    if (path_is_abs(path) || dirfd32 == LINUX_OPEN_AT_FDCWD)
+        return vfs_open_with_mode(path, flags, mode);
+    if (dirfd32 < 0 || dirfd32 >= PROCESS_MAX_OPEN_FILES)
+        return -EBADF;
+
+    process_t *proc = vfs_current_process();
+    vfs_file_t *dir = fd_lookup_ref(proc, dirfd32);
+    if (!dir)
+        return -EBADF;
+    if (!dir->is_dir) {
+        file_release(dir);
+        return -ENOTDIR;
+    }
+    file_release(dir);
+
+    /* VFS directory handles currently retain names rather than stable dentries.
+     * Reject relative lookup rather than redirecting through a renamed path. */
+    return -VFS_EOPNOTSUPP;
 }
 
 int vfs_open_flags(const char *path, int flags)
