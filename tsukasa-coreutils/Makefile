@@ -47,7 +47,7 @@ TSH_OBJS = src/tsh/main.o \
            src/tsh/expand.o \
            src/tsh/jobs.o
 
-UTILS = ls cat mkdir rm cp mv touch head tail wc grep sort uniq cut \
+UTILS = ls cat mkdir rm cp mv ln readlink touch head tail wc grep sort uniq cut \
         sysfetch ps kill free uname date poweroff reboot \
         net ping telnet fetch vterm
 BIN_DIR = bin
@@ -94,6 +94,8 @@ check: all
 	@echo "     - bin/rm.elf"
 	@echo "     - bin/cp.elf"
 	@echo "     - bin/mv.elf"
+	@echo "     - bin/ln.elf"
+	@echo "     - bin/readlink.elf"
 	@echo "     - bin/touch.elf"
 	@echo "     - bin/head.elf"
 	@echo "     - bin/tail.elf"

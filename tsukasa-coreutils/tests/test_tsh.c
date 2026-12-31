@@ -258,6 +258,39 @@ static int test_quoting_arith_cmdsub(void)
     return 0;
 }
 
+static int test_symbolic_links(void)
+{
+    char out[256], err[256];
+    int rc = -1;
+    if (mkdir("/tmp/tsh_links", 0755) != 0) {
+        TSK_TEST_FAIL("coreutils", "symbolic_links", "could not create scratch directory");
+        return 1;
+    }
+    int failed = run_tsh_capture(
+        "cd /tmp/tsh_links && /bin/ln -s 'missing file' dangling && "
+        "/bin/readlink dangling && /bin/readlink -n dangling && echo end && "
+        "/bin/ln -s -- ../target . && /bin/readlink -- target",
+        out, sizeof(out), err, sizeof(err), &rc) != 0 || rc != 0 || err[0] ||
+        strcmp(out, "missing file\nmissing fileend\n../target\n") != 0;
+    if (!failed) {
+        failed = run_tsh_capture("/bin/ln -s replacement /tmp/tsh_links/dangling",
+                                 out, sizeof(out), err, sizeof(err), &rc) != 0 ||
+                 rc == 0 || !err[0] ||
+                 run_tsh_capture("/bin/readlink /tmp/tsh_links/dangling",
+                                 out, sizeof(out), err, sizeof(err), &rc) != 0 ||
+                 rc != 0 || strcmp(out, "missing file\n") != 0;
+    }
+    unlink("/tmp/tsh_links/dangling");
+    unlink("/tmp/tsh_links/target");
+    rmdir("/tmp/tsh_links");
+    if (failed) {
+        TSK_TEST_FAIL("coreutils", "symbolic_links", "target, output or overwrite mismatch");
+        return 1;
+    }
+    TSK_TEST_PASS("coreutils", "symbolic_links");
+    return 0;
+}
+
 static int test_globbing(void)
 {
     mkdir("/tmp/tsh_glob", 0755);
@@ -707,5 +740,8 @@ int main(void)
     if (test_interactive_pty_job_control_and_tab() == 0) passed++;
 
     TSK_TEST_DONE("tsh", passed, total);
-    return (passed == total) ? 0 : 1;
+
+    int links_ok = test_symbolic_links() == 0;
+    TSK_TEST_DONE("coreutils", links_ok, 1);
+    return (passed == total && links_ok) ? 0 : 1;
 }
