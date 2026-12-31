@@ -40,3 +40,25 @@ The checks trace C11 and C++17 headers, link C17 and C++20 programs,
 inspect PIE and shared library metadata, and exercise archive and strip
 tools. The C++ probe uses containers and exceptions. The tests do not
 execute the binaries, validate TLS at runtime or establish libc conformance.
+
+## Testing an external mlibc sysroot
+
+For ABI testing, use an unpacked mlibc 6.3.1 source tree with its pinned
+frigg, freestnd-c-hdrs and freestnd-cxx-hdrs subprojects already populated.
+Install Meson and supply exported x86_64 Linux UAPI headers containing
+`asm`, `asm-generic` and `linux`. Choose new output directories outside the
+source tree and leave enough temporary space for the source and build.
+
+```sh
+bash toolchain/build_mlibc.sh /path/to/mlibc /path/to/uapi "$PWD/mlibc-root"
+bash toolchain/build_toolchain.sh --llvm-src /path/to/llvm-project \
+    --sysroot "$PWD/mlibc-root" --output /tmp/tsukasa-mlibc.tar.xz --verify
+```
+
+This uses upstream mlibc's Linux syscall backend. Only programs that use
+compatible kernel interfaces can run on Tsukasa. In particular, the loader
+needs Linux-style openat. The builder copies the source to temporary storage
+and disables Meson downloads. It installs the interpreter at `/usr/lib/ld.so`
+with a relative symlink at `/lib/ld.so`. libc++ localization is unavailable
+with this configuration because mlibc 6.3 lacks the required message catalogs.
+Keep this sysroot separate from the default OS image.

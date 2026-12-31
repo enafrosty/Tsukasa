@@ -247,8 +247,16 @@ echo "[*] Building libunwind, libc++abi, and libc++ via LLVM runtimes..."
 RT_BUILD="${WORK_DIR}/build-runtimes"
 # Bootstrap runtimes load at process startup. Only a full loader can resolve dynamic TLS.
 RT_TLS=""
+RT_CXX_FLAGS=""
+RT_OPTIONS=()
 if [ -f "${SYSROOT_DIR}/.tsukasa-stub-sysroot" ]; then
     RT_TLS="-ftls-model=initial-exec"
+elif [ -f "${SYSROOT_DIR}/usr/include/mlibc-config.h" ]; then
+    # mlibc 6.3 has clock_gettime but omits the feature macro checked by
+    # libc++ 19. Its nl_types.h and locale API lack message catalog support.
+    echo "[*] Building libc++ for mlibc without localization"
+    RT_CXX_FLAGS="-D_POSIX_TIMERS=200809L"
+    RT_OPTIONS+=(-DLIBCXX_ENABLE_LOCALIZATION=OFF)
 fi
 mkdir -p "$RT_BUILD"
 "$CMAKE_BIN" -G Ninja \
@@ -271,7 +279,7 @@ mkdir -p "$RT_BUILD"
     -DCMAKE_INSTALL_PREFIX="${SYSROOT_DIR}/usr" \
     -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_C_FLAGS="-fPIC -O2 -DELAST=4095 ${RT_TLS}" \
-    -DCMAKE_CXX_FLAGS="-fPIC -O2 -DELAST=4095 ${RT_TLS}" \
+    -DCMAKE_CXX_FLAGS="-fPIC -O2 -DELAST=4095 ${RT_TLS} ${RT_CXX_FLAGS}" \
     -DLLVM_INCLUDE_TESTS=OFF \
     -DLLVM_INCLUDE_DOCS=OFF \
     -DLIBUNWIND_USE_COMPILER_RT=ON \
@@ -297,6 +305,7 @@ mkdir -p "$RT_BUILD"
     -DLIBCXX_STATICALLY_LINK_ABI_IN_SHARED_LIBRARY=OFF \
     -DLIBCXX_ENABLE_TIME_ZONE_DATABASE=OFF \
     -DLIBCXX_INCLUDE_BENCHMARKS=OFF \
+    "${RT_OPTIONS[@]}" \
     -DLIBCXX_INCLUDE_TESTS=OFF
 
 ninja -C "$RT_BUILD" -j"${JOBS:-4}"
