@@ -578,7 +578,7 @@ static int real_main(int argc, char **argv, char **envp)
         return run_worker_pty_job(argv[2]);
 
     int passed = 0;
-    int total = 42;
+    int total = 43;
 
     /* Test 1: Stack frame alignment (rsp % 16 == 8 on function entry). */
     if ((s_entry_rsp & 0xF) != 8) {
@@ -3248,6 +3248,44 @@ static int real_main(int argc, char **argv, char **envp)
             return 88;
         }
         TSK_TEST_PASS("syscalls", "shm_tail_reuse");
+        passed++;
+    }
+
+    /* The external loader passes Linux flag values, including O_RDONLY = 0. */
+    {
+        const char *path = "/tmp/abi-open";
+        const char *relative = "tmp/abi-open";
+        const long create_flags = 0x80000 | 0x40 | 0x80 | 2;
+        struct stat st;
+        char byte = 0;
+        int ok = chdir("/") == 0;
+        unlink(path);
+        int fd = __syscall4(257, -1, (long)path, create_flags, 0);
+        if (fd < 0 || fcntl(fd, F_GETFD, 0) != FD_CLOEXEC ||
+            fstat(fd, &st) != 0 || (st.st_mode & 0777) != 0 ||
+            write(fd, "a", 1) != 1 ||
+            __syscall4(257, fd, (long)relative, 0, 0) != -ENOTDIR ||
+            __syscall4(257, -100, (long)path, create_flags, 0600) != -EEXIST)
+            ok = 0;
+        if (fd >= 0) close(fd);
+        fd = __syscall4(257, 0xffffff9cUL, (long)relative, 0, 0);
+        if (fd < 0 || read(fd, &byte, 1) != 1 || byte != 'a')
+            ok = 0;
+        if (fd >= 0) close(fd);
+        if (__syscall4(257, -100, 0, 0, 0) != -EFAULT ||
+            __syscall4(257, -100, 0x1000, 0, 0) != -EFAULT ||
+            __syscall4(257, -1, (long)relative, 0, 0) != -EBADF ||
+            __syscall4(257, -100, (long)"", 0, 0) != -ENOENT ||
+            __syscall4(257, -100, (long)path, 3, 0) != -EINVAL ||
+            __syscall4(257, -100, (long)path, 0x200000, 0) != -EINVAL ||
+            __syscall4(257, -100, (long)path, 0x10000, 0) != -ENOTDIR)
+            ok = 0;
+        unlink(path);
+        if (!ok) {
+            TSK_TEST_FAIL("syscalls", "openat", "Linux open flags or path handling failed");
+            return 1;
+        }
+        TSK_TEST_PASS("syscalls", "openat");
         passed++;
     }
 
