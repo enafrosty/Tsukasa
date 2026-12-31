@@ -470,13 +470,15 @@ $(INITRD_IMG): apps limine-artifacts bootblob.bin $(LZ4PACK)
 initrd: $(INITRD_IMG)
 
 check:
+	@for tool in qemu-system-x86_64 qemu-img; do \
+		command -v "$$tool" >/dev/null 2>&1 || { \
+			echo "ERROR: make check requires $$tool. For host tests only, run bash scripts/test/run-host-tests.sh" >&2; \
+			exit 1; \
+		}; \
+	done
 	@bash scripts/test/run-host-tests.sh
-	@if command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v qemu-img >/dev/null 2>&1; then \
-		bash scripts/test/run-guest-tests.sh; \
-	else \
-		echo "SKIP: qemu not installed; skipping guest tests"; \
-	fi
-	@bash scripts/test/summarize.sh
+	@bash scripts/test/run-guest-tests.sh
+	@bash scripts/test/summarize.sh test-host.log test-guest.log
 
 $(LIMINE_DIR)/limine:
 	@if [ ! -d $(LIMINE_DIR) ]; then \
