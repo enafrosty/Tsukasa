@@ -6502,17 +6502,17 @@ int vfs_chdir(const char *path)
 }
 
 static int backend_list_dir(const char *abs, const vfs_mount_t *m, const char *sub,
-                            char names[][VFS_NAME_MAX], int max)
+                            char names[][VFS_NAME_MAX], int max, size_t skip)
 {
     int count = 0;
     switch (m->backend) {
     case VFS_BACKEND_TMPFS:
-        count = tmpfs_readdir((tmpfs_fs_t *)m->fs_private, sub, names, max);
+        count = tmpfs_readdir((tmpfs_fs_t *)m->fs_private, sub, names, max, skip);
         if (count < 0)
             return count;
         break;
     case VFS_BACKEND_EXT4:
-        count = ext4fs_readdir((ext4fs_t *)m->fs_private, sub, names, max);
+        count = ext4fs_readdir((ext4fs_t *)m->fs_private, sub, names, max, skip);
         if (count < 0)
             return count;
         break;
@@ -6526,7 +6526,7 @@ static int backend_list_dir(const char *abs, const vfs_mount_t *m, const char *s
         fat32_volume_t *vol = (m->backend == VFS_BACKEND_FAT32)
                                   ? fat32_primary_vol()
                                   : (fat32_volume_t *)m->fs_private;
-        int n = fat32_vol_list_dir(vol, sub, entries, cap);
+        int n = fat32_vol_list_dir_at(vol, sub, entries, cap, skip);
         if (n < 0) {
             kfree(entries);
             return -ENOENT;
@@ -6601,7 +6601,7 @@ int vfs_list(const char *dir, char names[][VFS_NAME_MAX], int max)
         mount_unref(m);
         return -ENOENT;
     }
-    int count = backend_list_dir(abs, m, sub, names, max);
+    int count = backend_list_dir(abs, m, sub, names, max, 0);
     mount_unref(m);
     return (count < 0) ? -1 : count;
 }
@@ -6659,21 +6659,31 @@ long vfs_getdents64(int fd, void *dirp, size_t count)
         file_release(f);
         return -EINVAL;
     }
-    int bcnt = backend_list_dir(f->abs_path, m, sub, names + 2, max_entries - 2);
-    mount_unref(m);
-    if (bcnt < 0)
-        bcnt = 0;
-    int total = 2 + bcnt;
-
     unsigned long fflags = spin_lock_irqsave(&f->lock);
     size_t start_idx = f->pos;
     spin_unlock_irqrestore(&f->lock, fflags);
+
+    /* Keep a bounded scratch window. Positions 0 and 1 belong to dot entries.
+     * The synthetic root also merges mount names, so it uses the original list. */
+    size_t skip = 0;
+    if (start_idx > 2 && !kstreq(f->abs_path, "/") &&
+        (m->backend == VFS_BACKEND_TMPFS || m->backend == VFS_BACKEND_EXT4 ||
+         m->backend == VFS_BACKEND_FAT32 || m->backend == VFS_BACKEND_FAT32VOL))
+        skip = start_idx - 2;
+    int bcnt = backend_list_dir(f->abs_path, m, sub, names + 2, max_entries - 2, skip);
+    mount_unref(m);
+    if (bcnt < 0) {
+        kfree(names);
+        file_release(f);
+        return bcnt;
+    }
+    int total = 2 + bcnt;
 
     size_t written = 0;
     size_t cur_idx = start_idx;
     uint8_t *out_bytes = (uint8_t *)dirp;
 
-    for (size_t idx = start_idx; idx < (size_t)total; idx++) {
+    for (size_t idx = start_idx - skip; idx < (size_t)total; idx++) {
         int nlen = kstrlen(names[idx]);
         size_t hdr = offsetof(struct linux_dirent64, d_name);
         size_t reclen = (hdr + (size_t)nlen + 1U + 7U) & ~(size_t)7U;
@@ -6697,7 +6707,7 @@ long vfs_getdents64(int fd, void *dirp, size_t count)
                 dino = cst.st_ino ? cst.st_ino : vfs_hash_str(child_abs);
             } else {
                 dtype = DT_UNKNOWN;
-                dino = (uint64_t)(idx + 1U);
+                dino = (uint64_t)(skip + idx + 1U);
             }
         }
 
@@ -6706,14 +6716,14 @@ long vfs_getdents64(int fd, void *dirp, size_t count)
 
         struct linux_dirent64 *de = (struct linux_dirent64 *)(out_bytes + written);
         de->d_ino = dino;
-        de->d_off = (int64_t)(idx + 1U);
+        de->d_off = (int64_t)(skip + idx + 1U);
         de->d_reclen = (uint16_t)reclen;
         de->d_type = dtype;
         for (int c = 0; c <= nlen; c++)
             de->d_name[c] = names[idx][c];
 
         written += reclen;
-        cur_idx = idx + 1U;
+        cur_idx = skip + idx + 1U;
     }
 
     fflags = spin_lock_irqsave(&f->lock);

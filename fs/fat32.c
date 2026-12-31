@@ -1132,11 +1132,16 @@ typedef struct {
     fat32_dirent_t *entries;
     int max;
     int count;
+    size_t skip;
 } list_ctx_t;
 
 static int list_cb(const dir_entry_t *de, const char *name, void *ctx)
 {
     list_ctx_t *l = (list_ctx_t *)ctx;
+    if (l->skip) {
+        l->skip--;
+        return 0;
+    }
     if (l->count >= l->max)
         return 1;
     fat_strcpy(l->entries[l->count].name, name, FAT32_NAME_MAX);
@@ -1635,6 +1640,12 @@ int fat32_vol_stat(fat32_volume_t *vol, const char *path, fat32_dirent_t *out)
 int fat32_vol_list_dir(fat32_volume_t *vol, const char *path,
                        fat32_dirent_t *entries, int max)
 {
+    return fat32_vol_list_dir_at(vol, path, entries, max, 0);
+}
+
+int fat32_vol_list_dir_at(fat32_volume_t *vol, const char *path,
+                       fat32_dirent_t *entries, int max, size_t skip)
+{
     char norm[FAT32_NAME_MAX];
     if (!vol || !vol->ready || !entries || max <= 0 || !path)
         return -EINVAL;
@@ -1654,7 +1665,7 @@ int fat32_vol_list_dir(fat32_volume_t *vol, const char *path,
         dir_cluster = de.first_cluster ? de.first_cluster : vol->root_cluster;
     }
 
-    list_ctx_t lc = { entries, max, 0 };
+    list_ctx_t lc = { entries, max, 0, skip };
     iterate_dir(vol, dir_cluster, list_cb, &lc);
     vol_mutex_unlock(&vol->lock);
     return lc.count;

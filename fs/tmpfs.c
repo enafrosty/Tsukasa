@@ -720,7 +720,7 @@ int tmpfs_rmdir(tmpfs_fs_t *fs, const char *subpath)
 }
 
 int tmpfs_readdir(tmpfs_fs_t *fs, const char *subpath,
-                  char names[][VFS_NAME_MAX], int max)
+                  char names[][VFS_NAME_MAX], int max, size_t skip)
 {
     tmpfs_inode_t *dir = NULL;
     unsigned long flags;
@@ -742,6 +742,10 @@ int tmpfs_readdir(tmpfs_fs_t *fs, const char *subpath,
     }
 
     tmpfs_dirent_t *de = dir->children;
+    while (de && skip) {
+        de = de->next;
+        skip--;
+    }
     while (de && count < max) {
         t_strcpy(names[count], de->name, VFS_NAME_MAX);
         count++;

@@ -51,6 +51,6 @@ int ext4fs_truncate(ext4fs_t *fs, const char *subpath, size_t length);
 int ext4fs_ftruncate(ext4fs_t *fs, void *handle, size_t length);
 int ext4fs_chmod(ext4fs_t *fs, const char *subpath, uint32_t mode);
 int ext4fs_chown(ext4fs_t *fs, const char *subpath, uint32_t uid, uint32_t gid);
-int ext4fs_readdir(ext4fs_t *fs, const char *subpath, char names[][VFS_NAME_MAX], int max);
+int ext4fs_readdir(ext4fs_t *fs, const char *subpath, char names[][VFS_NAME_MAX], int max, size_t skip);
 
 #endif /* TSUKASA_EXT4FS_H */
