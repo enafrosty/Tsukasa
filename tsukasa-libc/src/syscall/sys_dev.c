@@ -21,6 +21,12 @@
 #include <sys/epoll.h>
 #include <termios.h>
 #include <unistd.h>
+#include <sys/utsname.h>
+
+int uname(struct utsname *buf)
+{
+    return (int)__syscall_check(__syscall1(SYS_uname, (int64_t)(uintptr_t)buf));
+}
 
 int ioctl(int fd, unsigned long request, ...)
 {
