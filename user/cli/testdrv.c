@@ -808,6 +808,49 @@ struct test_vfs_stat {
     int64_t  st_ctime;
 };
 
+static void test_permission_tools(int ext4)
+{
+    static const struct {
+        const char *binary;
+        const char *tmp_args;
+        const char *ext_args;
+        int expected;
+    } cases[] = {
+        { "/bin/chmod", "chmod 0751 /tmp/perm", "chmod 0751 /mnt/e4/perm", 0 },
+        { "/bin/chown", "chown 21:34 /tmp/perm", "chown 21:34 /mnt/e4/perm", 0 },
+        { "/bin/chown", "chown 55 /tmp/perm", "chown 55 /mnt/e4/perm", 0 },
+        { "/bin/chmod", "chmod 0800 /tmp/perm", "chmod 0800 /mnt/e4/perm", 1 },
+        { "/bin/chown", "chown 1:x /tmp/perm", "chown 1:x /mnt/e4/perm", 1 },
+        { "/bin/chown", "chown 2147483648 /tmp/perm", "chown 2147483648 /mnt/e4/perm", 1 },
+    };
+    const char *path = ext4 ? "/mnt/e4/perm" : "/tmp/perm";
+    const char *name = ext4 ? "permissions_ext4" : "permissions_tmpfs";
+    if (sys_mkdir(path, 0700) != 0) {
+        dprintf(1, "[TEST] %s FAIL: scratch mkdir\n", name);
+        return;
+    }
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int status = 0;
+        long detail = 0;
+        const char *args = ext4 ? cases[i].ext_args : cases[i].tmp_args;
+        if (spawn_and_wait(cases[i].binary, args, &status, &detail) != 0 ||
+            !TSK_WIFEXITED(status) || TSK_WEXITSTATUS(status) != cases[i].expected) {
+            dprintf(1, "[TEST] %s FAIL: %s status=0x%x detail=%ld\n",
+                    name, args, (unsigned)status, detail);
+            (void)sys_rmdir(path);
+            return;
+        }
+    }
+    struct test_vfs_stat st;
+    long rc = sys_stat(path, &st);
+    if (sys_rmdir(path) != 0 || rc != 0 || (st.st_mode & 07777u) != 0751 ||
+        st.st_uid != 55 || st.st_gid != 34) {
+        dprintf(1, "[TEST] %s FAIL: mode, uid, preserved gid or cleanup\n", name);
+        return;
+    }
+    dprintf(1, "[TEST] %s PASS\n", name);
+}
+
 static void test_initrd_rootfs_layout(void)
 {
     static const char *const required[] = {
@@ -1297,6 +1340,8 @@ static void test_ext4_fat32_images(void)
         goto umount_fail;
     }
 
+    test_permission_tools(1);
+
     if (sys_symlink("/mnt/e4/a/b/c/hello.txt", "/mnt/e4/wdir/abs_link") != 0 ||
         sys_rename("/mnt/e4/wdir/sub/new.txt", "/mnt/e4/wdir/renamed.txt") != 0 ||
         sys_stat("/mnt/e4/wdir/sub/new.txt", &st) == 0 ||
@@ -1736,6 +1781,7 @@ static void run_kernel_regression_tests(void)
     test_demand_file_mmap();
     test_urandom_entropy();
     test_vfs_tmp_crud();
+    test_permission_tools(0);
     test_initrd_rootfs_layout();
     test_tmpfs_isolation();
     test_mount_negative();
