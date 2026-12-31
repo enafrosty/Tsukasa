@@ -47,6 +47,8 @@ int fat32_vol_rmdir(fat32_volume_t *vol, const char *path);
 int fat32_vol_unlink(fat32_volume_t *vol, const char *path);
 int fat32_vol_truncate(fat32_volume_t *vol, const char *path, size_t new_size);
 
+int fat32_vol_list_dir_at(fat32_volume_t *vol, const char *path,
+                       fat32_dirent_t *entries, int max, size_t skip);
 int fat32_vol_list_dir(fat32_volume_t *vol, const char *path,
                        fat32_dirent_t *entries, int max);
 int fat32_vol_stat(fat32_volume_t *vol, const char *path,

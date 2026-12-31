@@ -1212,7 +1212,7 @@ int ext4fs_chown(ext4fs_t *fs, const char *subpath, uint32_t uid, uint32_t gid)
     return lwext4_to_vfs_err(r);
 }
 
-int ext4fs_readdir(ext4fs_t *fs, const char *subpath, char names[][VFS_NAME_MAX], int max)
+int ext4fs_readdir(ext4fs_t *fs, const char *subpath, char names[][VFS_NAME_MAX], int max, size_t skip)
 {
     if (!fs || !fs->used || !subpath || !names || max <= 0)
         return -EINVAL;
@@ -1240,6 +1240,10 @@ int ext4fs_readdir(ext4fs_t *fs, const char *subpath, char names[][VFS_NAME_MAX]
         if (de->name_length == 2 && de->name[0] == '.' && de->name[1] == '.')
             continue;
 
+        if (skip) {
+            skip--;
+            continue;
+        }
         size_t nlen = de->name_length;
         if (nlen >= VFS_NAME_MAX)
             nlen = VFS_NAME_MAX - 1;

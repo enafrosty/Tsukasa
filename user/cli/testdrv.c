@@ -1001,6 +1001,75 @@ static int check_dirent_present(const char *dir_path, const char *target_name)
     return found;
 }
 
+static void test_directory_continuation(void)
+{
+    enum { FILES = 270 };
+    const char *dir = "/tmp/readdir";
+    char path[] = "/tmp/readdir/f000";
+    uint64_t seen[(FILES + 63) / 64] = {0};
+    int made = 0, found = 0, fd = -1;
+    long offset = 0;
+    int ok = sys_mkdir(dir, 0700) == 0;
+    if (!ok) {
+        dprintf(1, "[TEST] directory_continuation FAIL: mkdir\n");
+        return;
+    }
+
+    for (; made < FILES; made++) {
+        path[sizeof(path) - 4] = '0' + made / 100;
+        path[sizeof(path) - 3] = '0' + made / 10 % 10;
+        path[sizeof(path) - 2] = '0' + made % 10;
+        fd = open(path, TSK_O_CREAT | TSK_O_WRONLY);
+        if (fd < 0)
+            break;
+        close(fd);
+    }
+
+    fd = open(dir, TSK_O_RDONLY);
+    ok = fd >= 0 && made == FILES;
+    while (ok) {
+        uint64_t buf[33];
+        long n = sys_getdents64(fd, buf, sizeof(buf));
+        if (n <= 0) {
+            ok = n == 0 && found == FILES && offset == FILES + 2;
+            break;
+        }
+        for (long pos = 0; pos < n;) {
+            struct linux_dirent64 *de = (void *)((uint8_t *)buf + pos);
+            if (!de->d_reclen || pos + de->d_reclen > n || de->d_off != ++offset) {
+                ok = 0;
+                break;
+            }
+            pos += de->d_reclen;
+            const char *s = de->d_name;
+            if (str_eq_local(s, ".") || str_eq_local(s, ".."))
+                continue;
+            int i = (s[1] - '0') * 100 + (s[2] - '0') * 10 + s[3] - '0';
+            if (s[0] != 'f' || s[4] || i < 0 || i >= FILES ||
+                (seen[i / 64] & (1ULL << (i % 64)))) {
+                ok = 0;
+                break;
+            }
+            seen[i / 64] |= 1ULL << (i % 64);
+            found++;
+        }
+    }
+    if (fd >= 0)
+        close(fd);
+    for (int i = 0; i < made; i++) {
+        path[sizeof(path) - 4] = '0' + i / 100;
+        path[sizeof(path) - 3] = '0' + i / 10 % 10;
+        path[sizeof(path) - 2] = '0' + i % 10;
+        if (sys_unlink(path) != 0)
+            ok = 0;
+    }
+    if (sys_rmdir(dir) != 0 || !ok)
+        dprintf(1, "[TEST] directory_continuation FAIL: created=%d found=%d offset=%ld\n",
+                made, found, offset);
+    else
+        dprintf(1, "[TEST] directory_continuation PASS\n");
+}
+
 static void test_mount_negative(void)
 {
     struct test_vfs_stat st;
@@ -1592,6 +1661,7 @@ static void run_kernel_regression_tests(void)
 {
     test_spawn_argv();
     test_pmm_reclaim();
+    test_directory_continuation();
     test_munmap_safety();
     test_demand_file_mmap();
     test_urandom_entropy();

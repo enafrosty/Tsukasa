@@ -56,7 +56,7 @@ int tmpfs_mkdir(tmpfs_fs_t *fs, const char *subpath, uint32_t mode);
 int tmpfs_mkdir_p(tmpfs_fs_t *fs, const char *subpath, uint32_t mode);
 int tmpfs_rmdir(tmpfs_fs_t *fs, const char *subpath);
 int tmpfs_readdir(tmpfs_fs_t *fs, const char *subpath,
-                  char names[][VFS_NAME_MAX], int max);
+                  char names[][VFS_NAME_MAX], int max, size_t skip);
 
 /* File, symlink, unlink, rename operations. */
 int tmpfs_create_file(tmpfs_fs_t *fs, const char *subpath, uint32_t mode,
