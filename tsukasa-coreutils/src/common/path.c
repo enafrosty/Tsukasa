@@ -20,6 +20,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -193,7 +194,23 @@ static int copy_symlink(const char *tool, const char *src, const char *dst)
     return 0;
 }
 
-static int copy_directory(const char *tool, const char *src, const char *dst, int moving)
+/* Prepend each source before descending so cleanup visits children first.
+ * Never delete entries discovered only by a second walk of the source. */
+typedef struct move_entry {
+    struct move_entry *next;
+    dev_t dev;
+    ino_t ino;
+    mode_t type;
+    off_t size;
+    time_t mtime;
+    char path[];
+} move_entry_t;
+
+static int copy_path(const char *tool, const char *src, const char *dst,
+                     int recursive, move_entry_t **pending);
+
+static int copy_directory(const char *tool, const char *src, const char *dst,
+                          move_entry_t **pending)
 {
     struct stat src_st;
     if (lstat(src, &src_st) != 0 || !S_ISDIR(src_st.st_mode)) {
@@ -211,7 +228,7 @@ static int copy_directory(const char *tool, const char *src, const char *dst, in
 
     if (mkdir(dst, 0755) != 0) {
         struct stat dst_st;
-        if (moving || errno != EEXIST ||
+        if (pending || errno != EEXIST ||
             lstat(dst, &dst_st) != 0 || !S_ISDIR(dst_st.st_mode)) {
             fprintf(stderr, "%s: cannot create directory '%s': %s\n", tool, dst, strerror(errno));
             return 1;
@@ -247,7 +264,7 @@ static int copy_directory(const char *tool, const char *src, const char *dst, in
             continue;
         }
 
-        if (coreutils_copy_path(tool, sub_src, sub_dst, 1, moving) != 0)
+        if (copy_path(tool, sub_src, sub_dst, 1, pending) != 0)
             ret = 1;
     }
 
@@ -258,7 +275,8 @@ static int copy_directory(const char *tool, const char *src, const char *dst, in
     return ret;
 }
 
-int coreutils_copy_path(const char *tool, const char *src, const char *dst, int recursive, int moving)
+static int copy_path(const char *tool, const char *src, const char *dst,
+                     int recursive, move_entry_t **pending)
 {
     struct stat st;
     if (lstat(src, &st) != 0) {
@@ -266,12 +284,28 @@ int coreutils_copy_path(const char *tool, const char *src, const char *dst, int 
         return 1;
     }
 
+    if (pending) {
+        move_entry_t *item = malloc(sizeof(*item) + strlen(src) + 1);
+        if (!item) {
+            fprintf(stderr, "%s: cannot track source '%s': out of memory\n", tool, src);
+            return 1;
+        }
+        item->dev = st.st_dev;
+        item->ino = st.st_ino;
+        item->type = st.st_mode & S_IFMT;
+        item->size = st.st_size;
+        item->mtime = st.st_mtime;
+        strcpy(item->path, src);
+        item->next = *pending;
+        *pending = item;
+    }
+
     if (S_ISDIR(st.st_mode)) {
         if (!recursive) {
             fprintf(stderr, "%s: -r not specified; omitting directory '%s'\n", tool, src);
             return 1;
         }
-        return copy_directory(tool, src, dst, moving);
+        return copy_directory(tool, src, dst, pending);
     }
 
     if (S_ISLNK(st.st_mode))
@@ -287,6 +321,31 @@ int coreutils_copy_path(const char *tool, const char *src, const char *dst, int 
         return 1;
     }
     return copy_file(tool, src, dst);
+}
+
+int coreutils_copy_path(const char *tool, const char *src, const char *dst, int recursive, int moving)
+{
+    move_entry_t *pending = NULL;
+    int result = copy_path(tool, src, dst, recursive, moving ? &pending : NULL);
+    while (pending) {
+        move_entry_t *item = pending;
+        pending = item->next;
+        if (!result) {
+            struct stat st;
+            if (lstat(item->path, &st) != 0 || st.st_dev != item->dev ||
+                st.st_ino != item->ino || (st.st_mode & S_IFMT) != item->type ||
+                (!S_ISDIR(item->type) &&
+                 (st.st_size != item->size || st.st_mtime != item->mtime))) {
+                fprintf(stderr, "%s: source changed during copy: '%s'\n", tool, item->path);
+                result = 1;
+            } else if ((S_ISDIR(item->type) ? rmdir(item->path) : unlink(item->path)) != 0) {
+                fprintf(stderr, "%s: cannot remove '%s': %s\n", tool, item->path, strerror(errno));
+                result = 1;
+            }
+        }
+        free(item);
+    }
+    return result;
 }
 
 int coreutils_remove_path(const char *tool, const char *path, int recursive, int force)

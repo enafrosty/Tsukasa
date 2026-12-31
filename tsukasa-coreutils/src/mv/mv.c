@@ -49,13 +49,7 @@ static int move_path(const char *src, const char *dst)
         return 1;
     }
 
-    /* Fall back to copy and delete if rename is unsupported across mounts */
-    if (coreutils_copy_path("mv", src, dst, 1, 1) != 0) {
-        fprintf(stderr, "mv: cannot move '%s' to '%s': %s\n", src, dst, strerror(errno));
-        return 1;
-    }
-
-    return coreutils_remove_path("mv", src, 1, 0);
+    return coreutils_copy_path("mv", src, dst, 1, 1);
 }
 
 int main(int argc, char **argv)
