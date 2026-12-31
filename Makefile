@@ -339,7 +339,7 @@ USER_TEST_BINS = $(INITRD_BIN)/hello.elf $(INITRD_BIN)/hello_sc.elf $(INITRD_BIN
                  $(INITRD_BIN)/exectest.elf $(INITRD_BIN)/pietest.elf \
                  $(INITRD_BIN)/interpld.elf $(INITRD_BIN)/interptest.elf
 
-COREUTILS_NAMES = ls cat mkdir rm cp mv ln readlink chmod chown grep ps free sysfetch kill date poweroff reboot \
+COREUTILS_NAMES = ls cat mkdir rm cp mv ln readlink basename dirname chmod chown grep ps free sysfetch kill date poweroff reboot \
                   head tail wc sort uniq cut uname touch net ping telnet fetch tsh vterm
 
 apps: $(USER_TEST_BINS) vanilla coreutils disktools ports libc-tests
