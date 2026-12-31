@@ -19,68 +19,11 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <errno.h>
-
-#define MAX_ENTRIES 256
+#include <limits.h>
+#include "../coreutils_path.h"
 
 static int g_opt_recursive = 0;
 static int g_opt_force = 0;
-
-static int remove_path(const char *path)
-{
-    struct stat st;
-    if (stat(path, &st) != 0) {
-        if (g_opt_force && errno == ENOENT)
-            return 0;
-        fprintf(stderr, "rm: cannot remove '%s': %s\n", path, strerror(errno));
-        return 1;
-    }
-
-    if (S_ISDIR(st.st_mode)) {
-        if (!g_opt_recursive) {
-            fprintf(stderr, "rm: cannot remove '%s': Is a directory\n", path);
-            return 1;
-        }
-
-        static char names[MAX_ENTRIES][64];
-        int count = list_dir(path, names, MAX_ENTRIES);
-        if (count >= 0) {
-            char sub[512];
-            size_t plen = strlen(path);
-
-            for (int i = 0; i < count; i++) {
-                if (strcmp(names[i], ".") == 0 || strcmp(names[i], "..") == 0)
-                    continue;
-
-                if (plen == 1 && path[0] == '/')
-                    snprintf(sub, sizeof(sub), "/%s", names[i]);
-                else if (path[plen - 1] == '/')
-                    snprintf(sub, sizeof(sub), "%s%s", path, names[i]);
-                else
-                    snprintf(sub, sizeof(sub), "%s/%s", path, names[i]);
-
-                if (remove_path(sub) != 0 && !g_opt_force)
-                    return 1;
-            }
-        }
-
-        if (rmdir(path) != 0) {
-            if (!g_opt_force) {
-                fprintf(stderr, "rm: cannot remove directory '%s': %s\n",
-                        path, strerror(errno));
-                return 1;
-            }
-        }
-        return 0;
-    }
-
-    if (unlink(path) != 0) {
-        if (!g_opt_force) {
-            fprintf(stderr, "rm: cannot remove '%s': %s\n", path, strerror(errno));
-            return 1;
-        }
-    }
-    return 0;
-}
 
 int main(int argc, char **argv)
 {
@@ -100,8 +43,11 @@ int main(int argc, char **argv)
                 }
             }
         } else {
-            if (target_count < 64)
-                targets[target_count++] = argv[i];
+            if (target_count >= 64) {
+                fprintf(stderr, "rm: too many operands\n");
+                return 1;
+            }
+            targets[target_count++] = argv[i];
         }
     }
 
@@ -115,9 +61,8 @@ int main(int argc, char **argv)
 
     int ret = 0;
     for (int i = 0; i < target_count; i++) {
-        if (remove_path(targets[i]) != 0)
+        if (coreutils_remove_path("rm", targets[i], g_opt_recursive, g_opt_force) != 0)
             ret = 1;
     }
-
     return ret;
 }

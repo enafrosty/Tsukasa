@@ -72,13 +72,17 @@ tests/%.o: tests/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+path_obj = $(if $(filter cp mv rm,$(1)),src/common/path.o)
+
 define BUILD_UTIL
-$$(BIN_DIR)/$(1).elf: src/$(1)/$(1).o $$(CRT0) $$(LIBC_A)
+$$(BIN_DIR)/$(1).elf: src/$(1)/$(1).o $(call path_obj,$(1)) $$(CRT0) $$(LIBC_A)
 	@mkdir -p $$(BIN_DIR)
-	$$(LD) $$(LDFLAGS) -o $$@ $$(CRT0) $$< $$(LIBC_A)
+	$$(LD) $$(LDFLAGS) -o $$@ $$(CRT0) $$< $(call path_obj,$(1)) $$(LIBC_A)
 endef
 
 $(foreach u,$(UTILS),$(eval $(call BUILD_UTIL,$(u))))
+
+src/cp/cp.o src/mv/mv.o src/rm/rm.o src/common/path.o: src/coreutils_path.h
 
 src/%.o: src/%.c
 	@mkdir -p $(dir $@)
