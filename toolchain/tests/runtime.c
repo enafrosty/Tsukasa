@@ -110,6 +110,9 @@ int main(void)
     check("dlopen", check_library());
     check("directory", check_directory());
     check("realpath", check_path());
+    memset(buf, '!', sizeof(buf));
+    check("readlink", readlink("/bin/TSH.ELF", buf, sizeof(buf)) == 3 &&
+                      memcmp(buf, "tsh!", 4) == 0);
     check("termios", tcgetattr(0, &tty) == 0 && tcsetattr(0, TCSANOW, &tty) == 0);
     check("pthread_tls", check_threads());
     return failures != 0;

@@ -955,6 +955,46 @@ static long sys_readlink(long path, long buf, long bufsiz, long a4, long a5, lon
                               (char *)(uintptr_t)buf, (size_t)bufsiz);
 }
 
+static long sys_readlinkat(long dirfd, long path, long buf, long bufsiz,
+                           long a5, long a6)
+{
+    (void)a5; (void)a6;
+    char name[VFS_PATH_MAX], target[VFS_PATH_MAX];
+    int fd = (int)(uint32_t)dirfd;
+    int size = (int)(uint32_t)bufsiz;
+    if (size <= 0)
+        return -EINVAL;
+    int rc = user_str_copy(path, name, sizeof(name));
+    if (rc != 0)
+        return rc;
+    if (!name[0])
+        return -ENOENT;
+    if (name[0] != '/' && fd != TSK_AT_FDCWD) {
+        vfs_stat_t st = {0};
+        if (fd < 0 || fd >= PROCESS_MAX_OPEN_FILES)
+            return -EBADF;
+        rc = vfs_fstat(fd, &st);
+        if (rc != 0)
+            return rc < -1 ? rc : -EBADF;
+        /* A cached pathname cannot identify a directory after a rename. */
+        return (st.st_mode & VFS_S_IFMT) == VFS_S_IFDIR ? -EOPNOTSUPP : -ENOTDIR;
+    }
+
+    /* Backends may append a terminator. Only copy the link bytes to userland. */
+    size_t cap = (size_t)size < sizeof(target) ? (size_t)size : sizeof(target);
+    rc = vfs_readlink(name, target, cap);
+    if (rc <= 0)
+        return rc;
+    if ((size_t)rc > cap)
+        return -EIO;
+    if ((size_t)rc == cap && cap < (size_t)size)
+        return -ENAMETOOLONG;
+    if (!user_ok(buf, rc, 1))
+        return -EFAULT;
+    k_memcpy((void *)(uintptr_t)buf, target, (size_t)rc);
+    return rc;
+}
+
 static long sys_chmod(long path, long mode, long a3, long a4, long a5, long a6)
 {
     (void)a3; (void)a4; (void)a5; (void)a6;
@@ -1623,6 +1663,7 @@ static const syscall_fn_t syscall_table[SYSCALL_TABLE_SIZE] = {
     [233] = sys_epoll_ctl,
     [257] = sys_openat,
     [262] = sys_newfstatat,
+    [267] = sys_readlinkat,
     [283] = sys_timerfd_create,
     [286] = sys_timerfd_settime,
     [287] = sys_timerfd_gettime,
