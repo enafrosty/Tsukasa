@@ -1225,10 +1225,39 @@ static int real_main(int argc, char **argv, char **envp)
             close(cli_fds[i]);
             close(acc_fds[i]);
         }
+        /* Race blocking accept against new connections. Each client waits
+         * for its own byte before initiating the next connection. */
+        if (s_ok) {
+            pid_t pid = fork();
+            if (pid == 0) {
+                close(srv);
+                for (int i = 0; i < 64; i++) {
+                    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+                    unsigned char value;
+                    if (fd < 0 || connect(fd, (struct sockaddr *)&ua, sizeof(ua)) ||
+                        read(fd, &value, 1) != 1 || value != i)
+                        _exit(1);
+                    close(fd);
+                }
+                _exit(0);
+            }
+            if (pid < 0)
+                s_ok = 0;
+            for (int i = 0; s_ok && i < 64; i++) {
+                int fd = accept(srv, NULL, NULL);
+                unsigned char value = i;
+                if (fd < 0 || write(fd, &value, 1) != 1)
+                    s_ok = 0;
+                if (fd >= 0)
+                    close(fd);
+            }
+            if (pid > 0 && wait_child_ok(pid) != 0)
+                s_ok = 0;
+        }
         if (srv >= 0)
             close(srv);
         if (!s_ok) {
-            TSK_TEST_FAIL("syscalls", "fd_scaling_decouple", "could not open 36 concurrent unix sockets");
+            TSK_TEST_FAIL("syscalls", "fd_scaling_decouple", "concurrent socket or blocking accept failed");
             return 60;
         }
 

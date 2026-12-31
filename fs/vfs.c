@@ -4879,20 +4879,15 @@ int vfs_socket_accept(int fd)
             return -EAGAIN;
         }
 
-        wait_queue_entry_t wqe;
-        wqe.proc = proc;
-        wqe.next = NULL;
-        wait_queue_add(wq, &wqe);
+        /* A connector on another CPU can enqueue between the last empty
+         * check and sleeping. Publish the blocked state before rechecking. */
+        wait_queue_entry_t wqe = { .proc = proc };
         unsigned long irqf = vfs_irq_save_disable();
-        if (unix_dequeue_pending(f->u.sock.listener, &pc) == 0) {
-            vfs_irq_restore(irqf);
-            wait_queue_remove(wq, &wqe);
-            break;
-        }
-        process_block_current();
-        process_yield();
+        wait_queue_prepare_to_wait(wq, &wqe);
+        if (!unix_listener_has_pending(f->u.sock.listener))
+            process_yield();
+        wait_queue_finish_wait(wq, &wqe);
         vfs_irq_restore(irqf);
-        wait_queue_remove(wq, &wqe);
 #else
         file_release(f);
         return -EAGAIN;
