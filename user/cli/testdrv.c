@@ -1314,6 +1314,55 @@ static int check_ext4_openat(void)
     return ok && sys_unlink("/mnt/e4/wdir/moved/created") == 0 && sys_rmdir(moved) == 0;
 }
 
+/* Syscall 262 returns Linux x86_64 metadata, unlike the native stat above. */
+struct test_linux_stat {
+    uint64_t dev, ino, nlink;
+    uint32_t mode, uid, gid, pad;
+    uint64_t rdev;
+    int64_t size, blksize, blocks;
+    int64_t times[6], reserved[3];
+};
+_Static_assert(sizeof(struct test_linux_stat) == 144, "Linux x86_64 stat size");
+
+static long sys_newfstatat(int dirfd, const char *path, struct test_linux_stat *st, long flags)
+{
+    register long r10 __asm__("r10") = flags;
+    long ret;
+    __asm__ volatile ("syscall"
+                      : "=a"(ret)
+                      : "a"(262L), "D"((long)dirfd), "S"(path), "d"(st), "r"(r10)
+                      : "rcx", "r11", "memory");
+    return ret;
+}
+
+static int check_ext4_newfstatat(void)
+{
+    const char *sub = "/mnt/e4/wdir/sub";
+    const char *moved = "/mnt/e4/wdir/moved";
+    struct test_vfs_stat expected;
+    struct test_linux_stat st;
+    int dir = open(sub, TSK_O_RDONLY);
+    if (dir < 0)
+        return 0;
+    if (sys_rename(sub, moved) != 0) {
+        close(dir);
+        return 0;
+    }
+
+    int ok = sys_stat("/mnt/e4/wdir/moved/new.txt", &expected) == 0 &&
+             sys_newfstatat(dir, "new.txt", &st, 0) == 0 &&
+             st.ino == expected.st_ino && st.size == 5 && st.mode == expected.st_mode &&
+             st.uid == 1000 && st.gid == 1000 &&
+             sys_stat("/mnt/e4/a/b/c/hello.txt", &expected) == 0 &&
+             sys_newfstatat(dir, "../../link_hello", &st, 0) == 0 &&
+             st.ino == expected.st_ino && st.size == (int64_t)expected.size &&
+             sys_lstat("/mnt/e4/link_hello", &expected) == 0 &&
+             sys_newfstatat(dir, "../../link_hello", &st, 0x100) == 0 && /* AT_SYMLINK_NOFOLLOW */
+             st.ino == expected.st_ino && st.mode == expected.st_mode;
+    close(dir);
+    return sys_rename(moved, sub) == 0 && ok;
+}
+
 static void test_ext4_fat32_images(void)
 {
     struct test_vfs_stat st;
@@ -1457,6 +1506,12 @@ static void test_ext4_fat32_images(void)
         goto umount_fail;
     }
     dprintf(1, "[TEST] openat_ext4 PASS\n");
+
+    if (!check_ext4_newfstatat()) {
+        dprintf(1, "[TEST] newfstatat_ext4 FAIL\n");
+        goto umount_fail;
+    }
+    dprintf(1, "[TEST] newfstatat_ext4 PASS\n");
 
     test_permission_tools(1);
 

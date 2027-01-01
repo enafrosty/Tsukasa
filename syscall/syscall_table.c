@@ -348,19 +348,8 @@ static long sys_newfstatat(long dirfd, long path, long st, long flags,
             return -EBADF;
         else
             rc = vfs_fstat(kdirfd, &kst);
-    } else if (user_path[0] == '/' || kdirfd == TSK_AT_FDCWD) {
-        rc = (flags & TSK_AT_SYMLINK_NOFOLLOW)
-                 ? vfs_lstat(user_path, &kst)
-                 : vfs_stat(user_path, &kst);
     } else {
-        if (kdirfd < 0 || kdirfd >= PROCESS_MAX_OPEN_FILES)
-            return -EBADF;
-        rc = vfs_fstat(kdirfd, &kst);
-        if (rc != 0)
-            return (rc < -1) ? (long)rc : -EBADF;
-        if ((kst.st_mode & VFS_S_IFMT) != VFS_S_IFDIR)
-            return -ENOTDIR;
-        return -EOPNOTSUPP;
+        rc = vfs_fstatat(kdirfd, user_path, !(flags & TSK_AT_SYMLINK_NOFOLLOW), &kst);
     }
 
     if (rc != 0)

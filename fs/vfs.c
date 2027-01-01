@@ -3393,7 +3393,7 @@ int vfs_open_flags_mode(const char *path, int flags, int mode)
 #define LINUX_OPEN_O_DIRECTORY 0x00010000UL
 #define LINUX_OPEN_O_NOFOLLOW 0x00020000UL
 #define LINUX_OPEN_O_CLOEXEC  0x00080000UL
-#define LINUX_OPEN_AT_FDCWD   (-100L)
+#define LINUX_AT_FDCWD        (-100L)
 
 static int vfs_linux_open_flags(unsigned long linux_flags, int *vfs_flags)
 {
@@ -3443,6 +3443,25 @@ static int vfs_linux_open_flags(unsigned long linux_flags, int *vfs_flags)
     return 0;
 }
 
+/* A NULL base selects the ordinary absolute or cwd walk. Otherwise the
+ * caller owns a reference until the entire operation has finished. */
+static int lookup_at_base(int dirfd, const char *path, vfs_file_t **base)
+{
+    *base = NULL;
+    if (path_is_abs(path) || dirfd == LINUX_AT_FDCWD)
+        return 0;
+
+    vfs_file_t *dir = fd_lookup_ref(vfs_current_process(), dirfd);
+    if (!dir)
+        return -EBADF;
+    if (!dir->is_dir) {
+        file_release(dir);
+        return -ENOTDIR;
+    }
+    *base = dir;
+    return 0;
+}
+
 int vfs_openat(long dirfd, const char *path, unsigned long linux_flags, int mode)
 {
     int dirfd32 = (int)(uint32_t)dirfd;
@@ -3455,22 +3474,13 @@ int vfs_openat(long dirfd, const char *path, unsigned long linux_flags, int mode
     if ((flags & VFS_O_CREAT) && (flags & VFS_O_DIRECTORY))
         return -EINVAL;
 
-    /* Absolute paths ignore dirfd, including an otherwise invalid fd. */
-    if (path_is_abs(path) || dirfd32 == LINUX_OPEN_AT_FDCWD)
-        return vfs_open_with_mode(path, flags, mode, NULL);
-    if (dirfd32 < 0 || dirfd32 >= PROCESS_MAX_OPEN_FILES)
-        return -EBADF;
-
-    process_t *proc = vfs_current_process();
-    vfs_file_t *dir = fd_lookup_ref(proc, dirfd32);
-    if (!dir)
-        return -EBADF;
-    if (!dir->is_dir) {
-        file_release(dir);
-        return -ENOTDIR;
-    }
+    vfs_file_t *dir;
+    rc = lookup_at_base(dirfd32, path, &dir);
+    if (rc)
+        return rc;
     rc = vfs_open_with_mode(path, flags, mode, dir);
-    file_release(dir);
+    if (dir)
+        file_release(dir);
     return rc;
 }
 
@@ -6689,7 +6699,7 @@ void vfs_timerfd_tick(uint64_t now_ns)
 
 /* stat/lstat/fstat/cwd/list/getdents64 */
 
-static int vfs_stat_common(const char *path, int follow_last, vfs_stat_t *out)
+static int vfs_stat_common(vfs_file_t *dir, const char *path, int follow_last, vfs_stat_t *out)
 {
     process_t *proc = vfs_current_process();
     vfs_mount_t *m = NULL;
@@ -6701,7 +6711,7 @@ static int vfs_stat_common(const char *path, int follow_last, vfs_stat_t *out)
 
     if (!path || !out)
         return -EINVAL;
-    rc = vfs_resolve_path_ex(proc, path, follow_last, abs, &m, sub, &exists, &type);
+    rc = vfs_resolve_from(proc, dir, path, follow_last, abs, &m, sub, &exists, &type);
     if (rc != 0 || !m)
         return (rc < 0) ? rc : -ENOENT;
     if (!exists) {
@@ -6725,14 +6735,34 @@ static int vfs_stat_common(const char *path, int follow_last, vfs_stat_t *out)
     return rc;
 }
 
+int vfs_fstatat(int dirfd, const char *path, int follow_last, vfs_stat_t *out)
+{
+    if (!path || !path[0])
+        return -ENOENT;
+
+    vfs_file_t *dir;
+    int rc = lookup_at_base(dirfd, path, &dir);
+    if (rc)
+        return rc;
+    if (!dir)
+        return vfs_stat_common(NULL, path, follow_last, out);
+
+    /* Keep the live directory name stable through the backend stat. */
+    namespace_enter(0);
+    rc = vfs_stat_common(dir, path, follow_last, out);
+    namespace_leave(0);
+    file_release(dir);
+    return rc;
+}
+
 int vfs_stat(const char *path, vfs_stat_t *out)
 {
-    return vfs_stat_common(path, 1, out);
+    return vfs_stat_common(NULL, path, 1, out);
 }
 
 int vfs_lstat(const char *path, vfs_stat_t *out)
 {
-    return vfs_stat_common(path, 0, out);
+    return vfs_stat_common(NULL, path, 0, out);
 }
 
 int vfs_fstat(int fd, vfs_stat_t *out)
@@ -6762,7 +6792,7 @@ int vfs_fstat(int fd, vfs_stat_t *out)
         }
     }
     if (f->backend == VFS_BACKEND_DEVFS && f->abs_path[0]) {
-        int rc = vfs_stat_common(f->abs_path, 1, out);
+        int rc = vfs_stat(f->abs_path, out);
         if (rc == 0) {
             out->mode = f->mode;
             file_release(f);

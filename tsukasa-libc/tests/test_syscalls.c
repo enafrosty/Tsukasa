@@ -145,13 +145,71 @@ static int test_readlinkat(void)
     return 0;
 }
 
+static long linux_newfstatat(int dir, const char *path, test_linux_x86_64_stat_t *st, int flags)
+{
+    return __syscall4(262, dir, (intptr_t)path, (intptr_t)st, flags);
+}
+
+static int same_metadata(const test_linux_x86_64_stat_t *st, const struct stat *native)
+{
+    return st->st_dev == native->st_dev && st->st_ino == native->st_ino &&
+           st->st_mode == native->st_mode && st->st_nlink == native->st_nlink &&
+           st->st_uid == (uint32_t)native->st_uid && st->st_gid == (uint32_t)native->st_gid &&
+           st->st_size == native->st_size && st->st_blocks == (int64_t)native->st_blocks;
+}
+
+static int test_newfstatat_directory(void)
+{
+    enum { NOFOLLOW = 0x100, EMPTY = 0x1000 };
+    const char *base = "/tmp/stat-base";
+    const char *moved = "/tmp/stat-moved";
+    const char *file = "/tmp/stat-base/sub/file";
+    const char *link = "/tmp/stat-base/link";
+    struct stat native;
+    test_linux_x86_64_stat_t st;
+
+    if (mkdir(base, 0755) || mkdir("/tmp/stat-base/sub", 0755))
+        return 0;
+    int dir = open(base, O_RDONLY | O_DIRECTORY);
+    int fd = open(file, O_CREAT | O_EXCL | O_RDWR, 0600);
+    int ok = dir >= 0 && fd >= 0 && write(fd, "data", 4) == 4 &&
+             symlink("sub/file", link) == 0 &&
+             stat(file, &native) == 0 &&
+             linux_newfstatat(dir, "sub/../sub/file", &st, 0) == 0 &&
+             same_metadata(&st, &native) &&
+             linux_newfstatat(dir, "link", &st, 0) == 0 && same_metadata(&st, &native) &&
+             fstat(fd, &native) == 0 &&
+             linux_newfstatat(fd, "", &st, EMPTY | NOFOLLOW) == 0 &&
+             same_metadata(&st, &native) &&
+             lstat(link, &native) == 0 &&
+             linux_newfstatat(dir, "link", &st, NOFOLLOW) == 0 &&
+             same_metadata(&st, &native);
+    if (fd >= 0)
+        close(fd);
+
+    int copy = dup(dir);
+    if (dir >= 0)
+        close(dir);
+    ok = ok && copy >= 0 && linux_newfstatat(dir, "link", &st, 0) == -EBADF &&
+         linux_newfstatat(dir, "", &st, EMPTY) == -EBADF &&
+         rename(base, moved) == 0 && mkdir(base, 0755) == 0 &&
+         linux_newfstatat(copy, "link", &st, 0) == 0 && st.st_size == 4 &&
+         unlink("/tmp/stat-moved/sub/file") == 0 &&
+         linux_newfstatat(copy, "link", &st, 0) == -ENOENT &&
+         linux_newfstatat(copy, "link", &st, NOFOLLOW) == 0 &&
+         same_metadata(&st, &native);
+    if (copy >= 0)
+        close(copy);
+    return ok && unlink("/tmp/stat-moved/link") == 0 &&
+           rmdir("/tmp/stat-moved/sub") == 0 && rmdir(moved) == 0 && rmdir(base) == 0;
+}
+
 static int test_newfstatat_abi(void)
 {
     enum {
         TEST_AT_FDCWD = -100,
         TEST_AT_SYMLINK_NOFOLLOW = 0x100,
-        TEST_AT_EMPTY_PATH = 0x1000,
-        TEST_EOPNOTSUPP = 95
+        TEST_AT_EMPTY_PATH = 0x1000
     };
     const char *file_path = "/tmp/ts_nfa_file";
     const char *link_path = "/tmp/ts_nfa_link";
@@ -263,7 +321,7 @@ static int test_newfstatat_abi(void)
     dir_fd = open(dir_path, O_RDONLY | O_DIRECTORY);
     if (dir_fd < 0 ||
         __syscall4(262, dir_fd, (int64_t)(uintptr_t)"child",
-                   (int64_t)(uintptr_t)&st, 0) != -TEST_EOPNOTSUPP ||
+                   (int64_t)(uintptr_t)&st, 0) != -ENOENT ||
         __syscall4(262, file_fd, (int64_t)(uintptr_t)"child",
                    (int64_t)(uintptr_t)&st, 0) != -ENOTDIR ||
         __syscall4(262, 999, (int64_t)(uintptr_t)"child",
@@ -805,7 +863,9 @@ static int openat_thread_worker(void *arg)
     int ok = 1;
 
     for (int i = 0; i < 32; i++) {
-        if (!openat_reads_marker(ctx->dirfd, "file")) {
+        test_linux_x86_64_stat_t st;
+        if (!openat_reads_marker(ctx->dirfd, "file") ||
+            linux_newfstatat(ctx->dirfd, "file", &st, 0) != 0 || st.st_size != 1) {
             ok = 0;
             break;
         }
@@ -912,15 +972,19 @@ static int test_openat_directory(void)
     ok = ok && copy >= 0 && linux_openat(child, "file", 0) == -EBADF &&
          rename(root, moved) == 0 && mkdir(root, 0755) == 0 && mkdir(nested, 0755) == 0 &&
          openat_reads_marker(dir, "sub/file") && openat_reads_marker(copy, "file") &&
-         openat_shared_files(copy) && openat_permissions(copy);
+         openat_shared_files(copy) &&
+         mkdir("/tmp/at-moved/sub/private", 0700) == 0 && openat_permissions(copy) &&
+         rmdir("/tmp/at-moved/sub/private") == 0;
     if (copy >= 0)
         close(copy);
     if (dir >= 0)
         close(dir);
 
     /* Replacing an empty destination must detach its old description. */
+    test_linux_x86_64_stat_t st;
     int replaced = open(nested, O_RDONLY | O_DIRECTORY);
     ok = ok && replaced >= 0 && rename("/tmp/at-moved/sub", nested) == 0 &&
+         linux_newfstatat(replaced, "file", &st, 0) == -ENOENT &&
          linux_openat(replaced, "file", 0) == -ENOENT &&
          linux_openat(replaced, "new", CREATE) == -ENOENT;
     if (replaced >= 0)
@@ -936,7 +1000,10 @@ static int real_main(int argc, char **argv, char **envp)
 
     if (argc >= 3 && strcmp(argv[1], "--openat-access") == 0) {
         int dir = atoi(argv[2]);
-        return linux_openat(dir, "file", 0) == -EACCES &&
+        test_linux_x86_64_stat_t st;
+        return linux_newfstatat(dir, "file", &st, 0) == 0 &&
+               linux_newfstatat(dir, "private/child", &st, 0) == -EACCES &&
+               linux_openat(dir, "file", 0) == -EACCES &&
                linux_openat(dir, "new", 0x40 | 1) == -EACCES ? 0 : 1;
     }
     if (argc >= 2 && strcmp(argv[1], "--worker-flock") == 0)
@@ -961,7 +1028,7 @@ static int real_main(int argc, char **argv, char **envp)
         return run_worker_pty_job(argv[2]);
 
     int passed = 0;
-    int total = 46;
+    int total = 47;
 
     /* Test 1: Stack frame alignment (rsp % 16 == 8 on function entry). */
     if ((s_entry_rsp & 0xF) != 8) {
@@ -975,6 +1042,12 @@ static int real_main(int argc, char **argv, char **envp)
         return 90;
     passed++;
 
+    if (!test_newfstatat_directory()) {
+        TSK_TEST_FAIL("syscalls", "newfstatat_directory", "metadata, link or lifetime mismatch");
+        return 1;
+    }
+    TSK_TEST_PASS("syscalls", "newfstatat_directory");
+    passed++;
     if (test_newfstatat_abi() != 0)
         return 89;
     passed++;
