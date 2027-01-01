@@ -1271,6 +1271,49 @@ static void test_recursive_utilities(int ext4)
     dprintf(1, "[TEST] %s PASS\n", name);
 }
 
+static long sys_openat(int dirfd, const char *path, long flags)
+{
+    register long mode __asm__("r10") = 0600;
+    long ret;
+    __asm__ volatile ("syscall"
+                      : "=a"(ret)
+                      : "a"(257L), "D"((long)dirfd), "S"((long)(uintptr_t)path),
+                        "d"(flags), "r"(mode)
+                      : "rcx", "r11", "memory");
+    return ret;
+}
+
+static int check_ext4_openat(void)
+{
+    const char *old = "/mnt/e4/wdir/tempdir";
+    const char *moved = "/mnt/e4/wdir/moved";
+    int dir = open(old, TSK_O_RDONLY);
+    if (dir < 0)
+        return 0;
+
+    /* The existing final unmount must succeed after these references drop. */
+    int ok = sys_umount2("/mnt/e4", 0) == -16 && /* EBUSY */
+             sys_rename(old, moved) == 0 && sys_mkdir(old, 0755) == 0;
+    int fd = sys_openat(dir, "created", 0x40 | 0x80 | 1); /* Linux O_CREAT | O_EXCL | O_WRONLY */
+    if (fd < 0 || write(fd, "x", 1) != 1)
+        ok = 0;
+    if (fd >= 0)
+        close(fd);
+    char byte;
+    fd = sys_openat(dir, "../moved/created", 0);
+    if (fd < 0 || read(fd, &byte, 1) != 1 || byte != 'x')
+        ok = 0;
+    if (fd >= 0)
+        close(fd);
+    fd = sys_openat(dir, "../tempdir/created", 0);
+    if (fd != -2) /* ENOENT */
+        ok = 0;
+    if (fd >= 0)
+        close(fd);
+    close(dir);
+    return ok && sys_unlink("/mnt/e4/wdir/moved/created") == 0 && sys_rmdir(moved) == 0;
+}
+
 static void test_ext4_fat32_images(void)
 {
     struct test_vfs_stat st;
@@ -1408,6 +1451,12 @@ static void test_ext4_fat32_images(void)
         dprintf(1, "[TEST] ext4_fat32_images FAIL: ext4 chmod/chown\n");
         goto umount_fail;
     }
+
+    if (!check_ext4_openat()) {
+        dprintf(1, "[TEST] openat_ext4 FAIL\n");
+        goto umount_fail;
+    }
+    dprintf(1, "[TEST] openat_ext4 PASS\n");
 
     test_permission_tools(1);
 
