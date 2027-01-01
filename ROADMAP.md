@@ -24,7 +24,7 @@ Continue checking shutdown, filesystem integrity, service recovery and desktop b
 
 ### UNIX compatibility
 
-- Extend the directory identity support used by `openat` and `newfstatat` to `readlinkat`. Relative link lookups still require `AT_FDCWD`.
+- Support `O_PATH` symlink descriptors for empty-path `readlinkat` and track the [hosted libc wrapper limitation](toolchain/README.md#testing-an-external-mlibc-sysroot).
 - Finish file timestamp operations and validate shell scripts, job control and core utilities on tmpfs and ext4.
 - Build and relocate a reproducible compiler and runtime package. Keep the placeholder bootstrap sysroot out of guest images.
 - Move utilities and then desktop applications to dynamic linking as their dependencies become available. Test the installed image as well as the separate hosted image.

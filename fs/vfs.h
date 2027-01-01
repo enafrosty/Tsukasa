@@ -148,7 +148,7 @@ int vfs_unlink(const char *path);
 int vfs_rmdir(const char *path);
 int vfs_rename(const char *old_path, const char *new_path);
 int vfs_symlink(const char *target, const char *linkpath);
-int vfs_readlink(const char *path, char *buf, size_t cap);
+int vfs_readlinkat(int dirfd, const char *path, char *buf, size_t cap);
 int vfs_truncate(const char *path, size_t length);
 int vfs_ftruncate(int fd, size_t length);
 int vfs_chmod(const char *path, uint32_t mode);

@@ -100,7 +100,6 @@ static long linux_readlinkat(int fd, const char *path, char *buf, int size)
 
 static int test_readlinkat(void)
 {
-    enum { TEST_EOPNOTSUPP = 95 };
     const char *link = "/tmp/ts_readlinkat";
     const char *bad = (const char *)(uintptr_t)0xFFFFFFFF80000000ULL;
     char buf[16];
@@ -123,7 +122,12 @@ static int test_readlinkat(void)
     int file = open("/bin/tsh", O_RDONLY);
     char cwd[256];
     if (dir < 0 || file < 0 ||
-        linux_readlinkat(dir, "ts_readlinkat", buf, sizeof(buf)) != -TEST_EOPNOTSUPP ||
+        linux_readlinkat(dir, "ts_readlinkat", buf, sizeof(buf)) != 7 ||
+        memcmp(buf, "missing!", 8) != 0 ||
+        linux_readlinkat(dir, "", buf, sizeof(buf)) != -ENOENT ||
+        linux_readlinkat(file, "", buf, sizeof(buf)) != -ENOENT ||
+        linux_readlinkat(-100, "", buf, sizeof(buf)) != -ENOENT ||
+        linux_readlinkat(999, "", buf, sizeof(buf)) != -EBADF ||
         linux_readlinkat(file, "child", buf, sizeof(buf)) != -ENOTDIR ||
         !getcwd(cwd, sizeof(cwd)) || chdir("/tmp") != 0) {
         ok = 0;
@@ -143,6 +147,53 @@ static int test_readlinkat(void)
     }
     TSK_TEST_PASS("syscalls", "readlinkat");
     return 0;
+}
+
+static int test_readlinkat_directory(void)
+{
+    const char *root = "/tmp/rl-dir";
+    const char *moved = "/tmp/rl-moved";
+    const char *target = ".././missing";
+    char buf[32], native[32];
+    memset(buf, '!', sizeof(buf));
+    memset(native, '!', sizeof(native));
+    if (mkdir(root, 0755) || mkdir("/tmp/rl-dir/sub", 0755) ||
+        symlink(target, "/tmp/rl-dir/sub/link") ||
+        symlink("/tmp/rl-dir/sub", "/tmp/rl-dir/absolute") ||
+        symlink("sub", "/tmp/rl-dir/via") || symlink("loop", "/tmp/rl-dir/loop"))
+        return 0;
+
+    int dir = open(root, O_RDONLY | O_DIRECTORY);
+    int copy = dup(dir);
+    int ok = dir >= 0 && copy >= 0 &&
+             readlink("/tmp/rl-dir/sub/link", native, sizeof(native)) == 12 &&
+             memcmp(native, ".././missing!", 13) == 0 &&
+             linux_readlinkat(dir, "via/link", buf, 12) == 12 &&
+             memcmp(buf, native, sizeof(buf)) == 0 &&
+             linux_readlinkat(copy, "sub/../absolute/link", buf, sizeof(buf)) == 12 &&
+             memcmp(buf, native, sizeof(buf)) == 0 &&
+             linux_readlinkat(dir, "absolute", buf, sizeof(buf)) == 15 &&
+             memcmp(buf, "/tmp/rl-dir/sub!", 16) == 0 &&
+             linux_readlinkat(dir, "loop/link", buf, sizeof(buf)) == -ELOOP &&
+             linux_readlinkat(dir, "sub", buf, sizeof(buf)) == -EINVAL &&
+             linux_readlinkat(dir, "missing", buf, sizeof(buf)) == -ENOENT;
+    if (dir >= 0)
+        close(dir);
+
+    memset(buf, '!', sizeof(buf));
+    ok = ok && linux_readlinkat(dir, "via/link", buf, sizeof(buf)) == -EBADF &&
+         linux_readlinkat(dir, "", buf, sizeof(buf)) == -EBADF &&
+         rename(root, moved) == 0 && mkdir(root, 0755) == 0 &&
+         linux_readlinkat(copy, "via/link", buf, 5) == 5 &&
+         memcmp(buf, ".././!", 6) == 0 &&
+         linux_readlinkat(copy, "sub/link", buf, sizeof(buf)) == 12 &&
+         memcmp(buf, native, sizeof(buf)) == 0;
+    if (copy >= 0)
+        close(copy);
+    return ok && unlink("/tmp/rl-moved/sub/link") == 0 &&
+           unlink("/tmp/rl-moved/absolute") == 0 && unlink("/tmp/rl-moved/via") == 0 &&
+           unlink("/tmp/rl-moved/loop") == 0 && rmdir("/tmp/rl-moved/sub") == 0 &&
+           rmdir(moved) == 0 && rmdir(root) == 0;
 }
 
 static long linux_newfstatat(int dir, const char *path, test_linux_x86_64_stat_t *st, int flags)
@@ -864,7 +915,9 @@ static int openat_thread_worker(void *arg)
 
     for (int i = 0; i < 32; i++) {
         test_linux_x86_64_stat_t st;
-        if (!openat_reads_marker(ctx->dirfd, "file") ||
+        char buf[4];
+        if (linux_readlinkat(ctx->dirfd, "link", buf, sizeof(buf)) != 4 ||
+            memcmp(buf, "file", 4) != 0 || !openat_reads_marker(ctx->dirfd, "file") ||
             linux_newfstatat(ctx->dirfd, "file", &st, 0) != 0 || st.st_size != 1) {
             ok = 0;
             break;
@@ -982,8 +1035,10 @@ static int test_openat_directory(void)
 
     /* Replacing an empty destination must detach its old description. */
     test_linux_x86_64_stat_t st;
+    char link_buf[4];
     int replaced = open(nested, O_RDONLY | O_DIRECTORY);
     ok = ok && replaced >= 0 && rename("/tmp/at-moved/sub", nested) == 0 &&
+         linux_readlinkat(replaced, "link", link_buf, sizeof(link_buf)) == -ENOENT &&
          linux_newfstatat(replaced, "file", &st, 0) == -ENOENT &&
          linux_openat(replaced, "file", 0) == -ENOENT &&
          linux_openat(replaced, "new", CREATE) == -ENOENT;
@@ -1001,7 +1056,11 @@ static int real_main(int argc, char **argv, char **envp)
     if (argc >= 3 && strcmp(argv[1], "--openat-access") == 0) {
         int dir = atoi(argv[2]);
         test_linux_x86_64_stat_t st;
-        return linux_newfstatat(dir, "file", &st, 0) == 0 &&
+        char buf[8];
+        return linux_readlinkat(dir, "link", buf, sizeof(buf)) == 4 &&
+               linux_readlinkat(dir, "private/child", buf, sizeof(buf)) == -EACCES &&
+               linux_readlinkat(-100, "/tmp/at-moved/sub/private/child", buf, sizeof(buf)) == -EACCES &&
+               linux_newfstatat(dir, "file", &st, 0) == 0 &&
                linux_newfstatat(dir, "private/child", &st, 0) == -EACCES &&
                linux_openat(dir, "file", 0) == -EACCES &&
                linux_openat(dir, "new", 0x40 | 1) == -EACCES ? 0 : 1;
@@ -1028,7 +1087,7 @@ static int real_main(int argc, char **argv, char **envp)
         return run_worker_pty_job(argv[2]);
 
     int passed = 0;
-    int total = 47;
+    int total = 48;
 
     /* Test 1: Stack frame alignment (rsp % 16 == 8 on function entry). */
     if ((s_entry_rsp & 0xF) != 8) {
@@ -1040,6 +1099,13 @@ static int real_main(int argc, char **argv, char **envp)
 
     if (test_readlinkat() != 0)
         return 90;
+    passed++;
+
+    if (!test_readlinkat_directory()) {
+        TSK_TEST_FAIL("syscalls", "readlinkat_directory", "link bytes, walk or lifetime mismatch");
+        return 1;
+    }
+    TSK_TEST_PASS("syscalls", "readlinkat_directory");
     passed++;
 
     if (!test_newfstatat_directory()) {

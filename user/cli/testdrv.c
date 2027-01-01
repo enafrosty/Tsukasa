@@ -1363,6 +1363,42 @@ static int check_ext4_newfstatat(void)
     return sys_rename(moved, sub) == 0 && ok;
 }
 
+static long sys_readlinkat(int dirfd, const char *path, char *buf, long size)
+{
+    register long r10 __asm__("r10") = size;
+    long ret;
+    __asm__ volatile ("syscall"
+                      : "=a"(ret)
+                      : "a"(267L), "D"((long)dirfd), "S"(path), "d"(buf), "r"(r10)
+                      : "rcx", "r11", "memory");
+    return ret;
+}
+
+static int check_ext4_readlinkat(void)
+{
+    const char *sub = "/mnt/e4/wdir/sub";
+    const char *moved = "/mnt/e4/wdir/moved";
+    char target[32] = {0};
+    char prefix[] = "!!!!";
+    int dir = open(sub, TSK_O_RDONLY);
+    if (dir < 0)
+        return 0;
+
+    /* Leave a sentinel after both the complete target and a truncated read. */
+    target[sizeof("../missing") - 1] = '!';
+    int ok = sys_symlink("../missing", "/mnt/e4/wdir/sub/dangling") == 0 &&
+             sys_symlink("../..", "/mnt/e4/wdir/sub/root") == 0 &&
+             sys_rename(sub, moved) == 0 &&
+             sys_readlinkat(dir, "dangling", target, sizeof(target)) == (long)sizeof("../missing") - 1 &&
+             str_eq_local(target, "../missing!") &&
+             sys_readlinkat(dir, "root/link_hello", prefix, 3) == 3 &&
+             str_eq_local(prefix, "a/b!") &&
+             sys_readlinkat(dir, "new.txt", target, sizeof(target)) == TSK_EINVAL_RC;
+    close(dir);
+    return ok && sys_unlink("/mnt/e4/wdir/moved/dangling") == 0 &&
+           sys_unlink("/mnt/e4/wdir/moved/root") == 0 && sys_rename(moved, sub) == 0;
+}
+
 static void test_ext4_fat32_images(void)
 {
     struct test_vfs_stat st;
@@ -1512,6 +1548,12 @@ static void test_ext4_fat32_images(void)
         goto umount_fail;
     }
     dprintf(1, "[TEST] newfstatat_ext4 PASS\n");
+
+    if (!check_ext4_readlinkat()) {
+        dprintf(1, "[TEST] readlinkat_ext4 FAIL\n");
+        goto umount_fail;
+    }
+    dprintf(1, "[TEST] readlinkat_ext4 PASS\n");
 
     test_permission_tools(1);
 

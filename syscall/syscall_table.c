@@ -955,16 +955,6 @@ static long sys_symlink(long target, long linkpath, long a3, long a4, long a5, l
                              (const char *)(uintptr_t)linkpath);
 }
 
-static long sys_readlink(long path, long buf, long bufsiz, long a4, long a5, long a6)
-{
-    (void)a4; (void)a5; (void)a6;
-    if (!user_str_ok(path)) return -EFAULT;
-    if (bufsiz <= 0) return -EINVAL;
-    if (!user_ok(buf, bufsiz, 1)) return -EFAULT;
-    return (long)vfs_readlink((const char *)(uintptr_t)path,
-                              (char *)(uintptr_t)buf, (size_t)bufsiz);
-}
-
 static long sys_readlinkat(long dirfd, long path, long buf, long bufsiz,
                            long a5, long a6)
 {
@@ -977,22 +967,12 @@ static long sys_readlinkat(long dirfd, long path, long buf, long bufsiz,
     int rc = user_str_copy(path, name, sizeof(name));
     if (rc != 0)
         return rc;
-    if (!name[0])
-        return -ENOENT;
-    if (name[0] != '/' && fd != TSK_AT_FDCWD) {
-        vfs_stat_t st = {0};
-        if (fd < 0 || fd >= PROCESS_MAX_OPEN_FILES)
-            return -EBADF;
-        rc = vfs_fstat(fd, &st);
-        if (rc != 0)
-            return rc < -1 ? rc : -EBADF;
-        /* A cached pathname cannot identify a directory after a rename. */
-        return (st.st_mode & VFS_S_IFMT) == VFS_S_IFDIR ? -EOPNOTSUPP : -ENOTDIR;
-    }
+    if (!user_ok(buf, size, 1))
+        return -EFAULT;
 
     /* Backends may append a terminator. Only copy the link bytes to userland. */
     size_t cap = (size_t)size < sizeof(target) ? (size_t)size : sizeof(target);
-    rc = vfs_readlink(name, target, cap);
+    rc = vfs_readlinkat(fd, name, target, cap);
     if (rc <= 0)
         return rc;
     if ((size_t)rc > cap)
@@ -1003,6 +983,12 @@ static long sys_readlinkat(long dirfd, long path, long buf, long bufsiz,
         return -EFAULT;
     k_memcpy((void *)(uintptr_t)buf, target, (size_t)rc);
     return rc;
+}
+
+static long sys_readlink(long path, long buf, long bufsiz, long a4, long a5, long a6)
+{
+    (void)a4; (void)a5; (void)a6;
+    return sys_readlinkat(TSK_AT_FDCWD, path, buf, bufsiz, 0, 0);
 }
 
 static long sys_chmod(long path, long mode, long a3, long a4, long a5, long a6)

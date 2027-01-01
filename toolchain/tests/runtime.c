@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -122,6 +123,36 @@ static int check_fstatat(void)
     return close(dir) == 0 && ok;
 }
 
+/* mlibc 6.3.1's Linux backend implements readlink via SYS_readlinkat but
+ * lacks the separate readlinkat sysdep. Exercise its syscall and errno ABI. */
+static ssize_t hosted_readlinkat(int dir, const char *path, char *buf, size_t size)
+{
+    return syscall(SYS_readlinkat, dir, path, buf, size);
+}
+
+static int check_readlinkat(void)
+{
+    int dir = open("/bin", O_RDONLY | O_DIRECTORY);
+    if (dir < 0)
+        return 0;
+
+    char buf[8];
+    memset(buf, '!', sizeof(buf));
+    int ok = hosted_readlinkat(dir, "TSH.ELF", buf, 2) == 2 &&
+             memcmp(buf, "ts!!!!!!", sizeof(buf)) == 0 &&
+             hosted_readlinkat(dir, "../bin/TSH.ELF", buf, 3) == 3 &&
+             memcmp(buf, "tsh!!!!!", sizeof(buf)) == 0 &&
+             hosted_readlinkat(dir, "tsh", buf, sizeof(buf)) == -1 && errno == EINVAL &&
+             hosted_readlinkat(dir, "missing-link", buf, sizeof(buf)) == -1 && errno == ENOENT &&
+             hosted_readlinkat(dir, "", buf, sizeof(buf)) == -1 && errno == ENOENT;
+    if (close(dir) != 0)
+        return 0;
+    memset(buf, '!', sizeof(buf));
+    return ok && hosted_readlinkat(dir, "TSH.ELF", buf, sizeof(buf)) == -1 && errno == EBADF &&
+           hosted_readlinkat(dir, "/bin/TSH.ELF", buf, sizeof(buf)) == 3 &&
+           memcmp(buf, "tsh!!!!!", sizeof(buf)) == 0;
+}
+
 static int check_path(void)
 {
     char *path = realpath("/bin/../bin", NULL);
@@ -155,6 +186,7 @@ int main(void)
     memset(buf, '!', sizeof(buf));
     check("readlink", readlink("/bin/TSH.ELF", buf, sizeof(buf)) == 3 &&
                       memcmp(buf, "tsh!", 4) == 0);
+    check("readlinkat", check_readlinkat());
     check("termios", tcgetattr(0, &tty) == 0 && tcsetattr(0, TCSANOW, &tty) == 0);
     check("pthread_tls", check_threads());
     return failures != 0;

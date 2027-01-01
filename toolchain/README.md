@@ -88,4 +88,6 @@ tar -C "$runtime" -xf /tmp/tsukasa-mlibc.tar.xz
 make hosted-check HOSTED_PREFIX="$runtime/x86_64-tsukasa"
 ```
 
-The default ISO still uses tsukasa-libc. The hosted tests exercise a subset of the Linux ABI. Directory-relative openat uses the live descriptor. For nonempty relative paths, newfstatat and readlinkat currently support AT_FDCWD but cannot resolve an arbitrary directory descriptor. See the [roadmap](../ROADMAP.md).
+The default ISO still uses tsukasa-libc. The hosted tests exercise a subset of the Linux ABI. `openat`, `newfstatat` and `readlinkat` resolve relative names from live directory descriptors on tmpfs and ext4.
+
+The mlibc 6.3.1 Linux backend implements `readlink` using `SYS_readlinkat` with `AT_FDCWD`. Its separate `readlinkat` wrapper returns `ENOSYS`, so the hosted test uses `syscall(SYS_readlinkat, dirfd, path, buf, size)`. An empty path returns `EBADF` for an invalid descriptor and `ENOENT` for ordinary files, directories and `AT_FDCWD`. Reading a symlink descriptor this way requires `O_PATH | O_NOFOLLOW`. Tsukasa does not support `O_PATH` yet.
