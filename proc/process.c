@@ -1214,6 +1214,14 @@ int process_sleep_ms(uint64_t ms)
             irq_restore(flags);
             return -EINTR;
         }
+        /* A foreground-group stop can arrive on another CPU while we
+         * enter nanosleep. Keep the stop visible to waitpid until SIGCONT. */
+        if (self->state == PROCESS_STOPPED) {
+            spin_unlock(&g_sched_lock);
+            process_yield();
+            irq_restore(flags);
+            continue;
+        }
         if (signal_deliverable_mask_locked(self) != 0) {
             sleepq_remove_locked(self);
             spin_unlock(&g_sched_lock);
