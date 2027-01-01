@@ -200,6 +200,7 @@ int vfs_timerfd_settime(int fd, int flags,
 int vfs_timerfd_gettime(int fd, struct tsk_itimerspec *cur_val);
 void vfs_timerfd_tick(uint64_t now_ns);
 
+int vfs_fstatat(int dirfd, const char *path, int follow_last, vfs_stat_t *out);
 int vfs_stat(const char *path, vfs_stat_t *out);
 int vfs_lstat(const char *path, vfs_stat_t *out);
 int vfs_fstat(int fd, vfs_stat_t *out);

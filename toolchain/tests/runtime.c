@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -101,6 +102,26 @@ static int check_openat(void)
     return close(dir) == 0 && ok;
 }
 
+static int check_fstatat(void)
+{
+    int dir = open("/bin", O_RDONLY | O_DIRECTORY);
+    if (dir < 0)
+        return 0;
+
+    struct stat target, link, st;
+    int ok = stat("/bin/tsh", &target) == 0 && S_ISREG(target.st_mode) &&
+             fstatat(dir, "TSH.ELF", &st, 0) == 0 &&
+             st.st_ino == target.st_ino && st.st_mode == target.st_mode &&
+             st.st_size == target.st_size &&
+             lstat("/bin/TSH.ELF", &link) == 0 && S_ISLNK(link.st_mode) &&
+             fstatat(dir, "TSH.ELF", &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+             st.st_ino == link.st_ino && st.st_mode == link.st_mode &&
+             st.st_size == link.st_size &&
+             fstatat(dir, "", &st, AT_EMPTY_PATH) == 0 && S_ISDIR(st.st_mode) &&
+             fstatat(dir, "missing-stat", &st, 0) == -1 && errno == ENOENT;
+    return close(dir) == 0 && ok;
+}
+
 static int check_path(void)
 {
     char *path = realpath("/bin/../bin", NULL);
@@ -129,6 +150,7 @@ int main(void)
     check("dlopen", check_library());
     check("directory", check_directory());
     check("openat", check_openat());
+    check("fstatat", check_fstatat());
     check("realpath", check_path());
     memset(buf, '!', sizeof(buf));
     check("readlink", readlink("/bin/TSH.ELF", buf, sizeof(buf)) == 3 &&
