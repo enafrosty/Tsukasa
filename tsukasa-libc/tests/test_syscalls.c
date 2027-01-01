@@ -779,10 +779,166 @@ static void join_clone_ctid(volatile int *ctid)
     }
 }
 
+static long linux_openat(int dir, const char *path, int flags)
+{
+    return __syscall4(257, dir, (intptr_t)path, flags, 0600);
+}
+
+static int openat_reads_marker(int dir, const char *path)
+{
+    int fd = linux_openat(dir, path, 0);
+    if (fd < 0)
+        return 0;
+    char byte;
+    int ok = read(fd, &byte, 1) == 1 && byte == 'o';
+    return close(fd) == 0 && ok;
+}
+
+typedef struct openat_thread_ctx {
+    int dirfd;
+    volatile int ok;
+} openat_thread_ctx_t;
+
+static int openat_thread_worker(void *arg)
+{
+    openat_thread_ctx_t *ctx = (openat_thread_ctx_t *)arg;
+    int ok = 1;
+
+    for (int i = 0; i < 32; i++) {
+        if (!openat_reads_marker(ctx->dirfd, "file")) {
+            ok = 0;
+            break;
+        }
+    }
+    __atomic_store_n(&ctx->ok, ok, __ATOMIC_RELEASE);
+    return 0;
+}
+
+static int openat_shared_files(int dir)
+{
+    void *stack = mmap(NULL, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (stack == MAP_FAILED)
+        return 0;
+    openat_thread_ctx_t ctx = { .dirfd = dir };
+    int ptid = 0, ctid = 0;
+    int flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD |
+                CLONE_PARENT_SETTID | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID;
+    int tid = tsk_clone(openat_thread_worker, (char *)stack + 16384, flags,
+                        &ctx, &ptid, NULL, &ctid);
+    int ok = tid > 0 && tid == ptid;
+    for (int i = 0; ok && i < 32; i++) {
+        const char *a = "/tmp/at-moved/sub";
+        const char *b = "/tmp/at-moved/other";
+        int copy = dup(dir);
+        ok = copy >= 0 && rename(i % 2 ? b : a, i % 2 ? a : b) == 0 &&
+             openat_reads_marker(copy, "file");
+        if (copy >= 0)
+            close(copy);
+    }
+    if (tid > 0)
+        join_clone_ctid(&ctid);
+    munmap(stack, 16384);
+    return ok && __atomic_load_n(&ctx.ok, __ATOMIC_ACQUIRE);
+}
+
+/* Exercise the inherited description with a different effective uid.
+ * Only the disposable worker copy changes ownership and execution mode. */
+static int openat_permissions(int dir)
+{
+    const char *worker = "/tmp/at-worker";
+    int src = open("/bin/TSYSC.ELF", O_RDONLY);
+    int dst = open(worker, O_WRONLY | O_CREAT | O_EXCL, 0700);
+    int ok = src >= 0 && dst >= 0;
+    char buf[4096];
+    while (ok) {
+        ssize_t n = read(src, buf, sizeof(buf));
+        if (!n)
+            break;
+        ok = n > 0 && write(dst, buf, n) == n;
+    }
+    if (src >= 0)
+        close(src);
+    if (dst < 0)
+        return 0;
+    close(dst);
+    ok = ok && chown(worker, 42, 42) == 0 && chmod(worker, 04755) == 0;
+    pid_t pid = ok ? fork() : -1;
+    if (pid == 0) {
+        char number[16];
+        sprintf(number, "%d", dir);
+        char *const args[] = { (char *)worker, "--openat-access", number, NULL };
+        execve(worker, args, NULL);
+        _exit(99);
+    }
+    int status;
+    ok = pid > 0 && waitpid(pid, &status, 0) == pid &&
+         WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    return unlink(worker) == 0 && ok;
+}
+
+static int test_openat_directory(void)
+{
+    enum { CREATE = 0x40 | 0x80 | 2, NOFOLLOW = 0x20000 };
+    const char *root = "/tmp/at-root";
+    const char *nested = "/tmp/at-root/sub";
+    const char *moved = "/tmp/at-moved";
+    int proc = open("/proc", O_RDONLY | O_DIRECTORY);
+    if (proc < 0)
+        return 0;
+    int ok = linux_openat(proc, "stat", 1) == -EROFS;
+    close(proc);
+    ok = ok && mkdir(root, 0755) == 0 && mkdir(nested, 0755) == 0;
+    int dir = open(root, O_RDONLY | O_DIRECTORY);
+    int child = linux_openat(dir, "sub", 0x10000);
+    int fd = linux_openat(dir, "sub/file", CREATE);
+    ok = ok && dir >= 0 && child >= 0 && fd >= 0 && write(fd, "o", 1) == 1 &&
+         linux_openat(fd, "file", 0) == -ENOTDIR;
+    if (fd >= 0)
+        close(fd);
+    ok = ok && symlink("file", "/tmp/at-root/sub/link") == 0 &&
+         symlink("loop", "/tmp/at-root/sub/loop") == 0 &&
+         linux_openat(child, "loop", 0) == -ELOOP &&
+         unlink("/tmp/at-root/sub/loop") == 0 &&
+         openat_reads_marker(dir, "sub/link") && openat_reads_marker(child, "../sub/file") &&
+         linux_openat(child, "link", NOFOLLOW) == -ELOOP &&
+         linux_openat(child, "link", CREATE) == -EEXIST &&
+         linux_openat(child, "missing", 0) == -ENOENT &&
+         linux_openat(child, "file/child", 0) == -ENOTDIR &&
+         linux_openat(child, "file/", 0) == -ENOTDIR &&
+         linux_openat(child, (const char *)(uintptr_t)0xffffffff80000000ULL, 0) == -EFAULT;
+    int copy = dup(child);
+    if (child >= 0)
+        close(child);
+    ok = ok && copy >= 0 && linux_openat(child, "file", 0) == -EBADF &&
+         rename(root, moved) == 0 && mkdir(root, 0755) == 0 && mkdir(nested, 0755) == 0 &&
+         openat_reads_marker(dir, "sub/file") && openat_reads_marker(copy, "file") &&
+         openat_shared_files(copy) && openat_permissions(copy);
+    if (copy >= 0)
+        close(copy);
+    if (dir >= 0)
+        close(dir);
+
+    /* Replacing an empty destination must detach its old description. */
+    int replaced = open(nested, O_RDONLY | O_DIRECTORY);
+    ok = ok && replaced >= 0 && rename("/tmp/at-moved/sub", nested) == 0 &&
+         linux_openat(replaced, "file", 0) == -ENOENT &&
+         linux_openat(replaced, "new", CREATE) == -ENOENT;
+    if (replaced >= 0)
+        close(replaced);
+    return ok && unlink("/tmp/at-root/sub/link") == 0 &&
+           unlink("/tmp/at-root/sub/file") == 0 && rmdir(nested) == 0 &&
+           rmdir(root) == 0 && rmdir(moved) == 0;
+}
+
 static int real_main(int argc, char **argv, char **envp)
 {
     (void)envp;
 
+    if (argc >= 3 && strcmp(argv[1], "--openat-access") == 0) {
+        int dir = atoi(argv[2]);
+        return linux_openat(dir, "file", 0) == -EACCES &&
+               linux_openat(dir, "new", 0x40 | 1) == -EACCES ? 0 : 1;
+    }
     if (argc >= 2 && strcmp(argv[1], "--worker-flock") == 0)
         return run_worker_flock();
     if (argc >= 3 && strcmp(argv[1], "--worker-vfs") == 0)
@@ -805,7 +961,7 @@ static int real_main(int argc, char **argv, char **envp)
         return run_worker_pty_job(argv[2]);
 
     int passed = 0;
-    int total = 45;
+    int total = 46;
 
     /* Test 1: Stack frame alignment (rsp % 16 == 8 on function entry). */
     if ((s_entry_rsp & 0xF) != 8) {
@@ -3485,6 +3641,13 @@ static int real_main(int argc, char **argv, char **envp)
         TSK_TEST_PASS("syscalls", "shm_tail_reuse");
         passed++;
     }
+
+    if (!test_openat_directory()) {
+        TSK_TEST_FAIL("syscalls", "openat_directory", "lookup, lifetime or rename failed");
+        return 1;
+    }
+    TSK_TEST_PASS("syscalls", "openat_directory");
+    passed++;
 
     /* The external loader passes Linux flag values, including O_RDONLY = 0. */
     {

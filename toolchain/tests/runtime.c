@@ -18,6 +18,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -82,6 +83,24 @@ static int check_directory(void)
     return closedir(dir) == 0 && ok;
 }
 
+static int check_openat(void)
+{
+    int dir = open("/bin", O_RDONLY | O_DIRECTORY);
+    if (dir < 0)
+        return 0;
+    int fd = openat(dir, "TSH.ELF", O_RDONLY);
+    char magic[4];
+    int ok = fd >= 0 && read(fd, magic, sizeof(magic)) == sizeof(magic) &&
+             memcmp(magic, "\177ELF", sizeof(magic)) == 0;
+    if (fd >= 0)
+        close(fd);
+    fd = openat(dir, "missing-openat", O_RDONLY);
+    ok = ok && fd == -1 && errno == ENOENT;
+    if (fd >= 0)
+        close(fd);
+    return close(dir) == 0 && ok;
+}
+
 static int check_path(void)
 {
     char *path = realpath("/bin/../bin", NULL);
@@ -109,6 +128,7 @@ int main(void)
                          getenv("TSK_TEST") && strcmp(getenv("TSK_TEST"), "active") == 0);
     check("dlopen", check_library());
     check("directory", check_directory());
+    check("openat", check_openat());
     check("realpath", check_path());
     memset(buf, '!', sizeof(buf));
     check("readlink", readlink("/bin/TSH.ELF", buf, sizeof(buf)) == 3 &&
