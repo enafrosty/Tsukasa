@@ -81,6 +81,7 @@ uint32_t tmpfs_inode_uid(const tmpfs_inode_t *ino);
 uint32_t tmpfs_inode_gid(const tmpfs_inode_t *ino);
 void tmpfs_set_attrs(tmpfs_inode_t *ino, uint32_t mode, uint32_t uid,
                      uint32_t gid, uint64_t mtime);
+int tmpfs_utimens_inode(tmpfs_inode_t *ino, const vfs_times_t *times);
 int tmpfs_chmod_inode(tmpfs_inode_t *ino, uint32_t mode);
 int tmpfs_chown_inode(tmpfs_inode_t *ino, uint32_t uid, uint32_t gid);
 

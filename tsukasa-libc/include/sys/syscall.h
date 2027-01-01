@@ -107,6 +107,7 @@
 #define SYS_epoll_wait     232
 #define SYS_epoll_ctl      233
 #define SYS_openat         257
+#define SYS_utimensat      280
 #define SYS_timerfd_create  283
 #define SYS_timerfd_settime 286
 #define SYS_timerfd_gettime 287

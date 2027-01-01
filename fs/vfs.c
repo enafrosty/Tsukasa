@@ -116,7 +116,7 @@ typedef struct vfs_timerfd {
     struct vfs_timerfd *list_next;
 } vfs_timerfd_t;
 
-/* One live name per directory or path-only description, shared by dup and fork.
+/* One live name per directory, ext4 or path-only description, shared by dup and fork.
  * Keep this separate from the immutable paths used by older file operations. */
 typedef struct vfs_dir_base {
     struct vfs_dir_base *next;
@@ -141,6 +141,7 @@ typedef struct vfs_file {
     int mode;
     int dirty;
     int is_dir;
+    int mount_read_only;
     vfs_dir_base_t *dir_base;
     vfs_path_info_t *path_info;
     vfs_backend_t backend;
@@ -3169,6 +3170,7 @@ static int vfs_open_locked(const char *path, int flags, int mode, vfs_file_t *di
     f->flags = path_only ? flags & ~VFS_O_CLOEXEC : flags;
     f->mode = path_only ? 0 : flags_to_mode(flags);
     f->mount_id = m->mount_id;
+    f->mount_read_only = m->read_only;
     mount_note_open_delta(m->mount_id, 1);
     kstrncpy(f->path, sub, VFS_PATH_MAX);
     kstrncpy(f->abs_path, abs, VFS_PATH_MAX);
@@ -3446,7 +3448,8 @@ publish:
     }
 
     /* A pinned tmpfs inode needs a live name only for relative lookup. */
-    if ((f->is_dir || (path_only && f->backend != VFS_BACKEND_TMPFS)) &&
+    if ((f->is_dir || f->backend == VFS_BACKEND_EXT4 ||
+         (path_only && f->backend != VFS_BACKEND_TMPFS)) &&
         (rc = dir_base_register(f)) != 0) {
         file_release(f);
         return rc;
@@ -3895,6 +3898,113 @@ int vfs_readlinkat(int dirfd, const char *path, char *buf, size_t cap)
             rc = -EINVAL;
         else
             rc = backend_readlink(m, sub, buf, cap);
+        mount_unref(m);
+    }
+    namespace_leave(0);
+    if (dir)
+        file_release(dir);
+    return rc;
+}
+
+/* Called under the backend metadata lock so a concurrent chmod/chown
+ * cannot invalidate the permission check before the update. */
+int vfs_utimens_check(const vfs_times_t *times, uint32_t owner, uint32_t group, uint32_t mode)
+{
+    if (!times->uid || times->uid == owner)
+        return 0;
+    if (!times->both_now)
+        return -EPERM;
+    return (mode & (times->gid == group ? 0020U : 0002U)) ? 0 : -EACCES;
+}
+
+/* Caller holds namespace exclusion. A moved name follows its descriptor,
+ * while unlink or replacement permanently detaches the old description. */
+static int file_live_path(vfs_file_t *file, vfs_mount_t **mount, char *sub)
+{
+    vfs_dir_base_t *base = file->dir_base;
+    if (!base)
+        return -EOPNOTSUPP;
+    if (base->error)
+        return base->error;
+    vfs_mount_t *m = mount_lookup_ref(base->path);
+    if (!m)
+        return -ENOENT;
+    if (m->mount_id != base->mount_id ||
+        mount_subpath(m, base->path, sub, VFS_PATH_MAX) != 0) {
+        mount_unref(m);
+        return -ENOENT;
+    }
+    *mount = m;
+    return 0;
+}
+
+static int file_utimens(vfs_file_t *file, const vfs_times_t *times)
+{
+    if (file->mount_read_only)
+        return -EROFS;
+    if (file->backend == VFS_BACKEND_TMPFS && file->u.tmpfs.inode)
+        return tmpfs_utimens_inode(file->u.tmpfs.inode, times);
+
+    char sub[VFS_PATH_MAX];
+    vfs_mount_t *m;
+    int rc = file_live_path(file, &m, sub);
+    if (rc)
+        return rc;
+    rc = m->backend == VFS_BACKEND_EXT4
+        ? ext4fs_utimens(m->fs_private, sub, file->inode_ino, times)
+        : -EOPNOTSUPP;
+    mount_unref(m);
+    return rc;
+}
+
+int vfs_utimensat(int dirfd, const char *path, int follow_last, vfs_times_t *times)
+{
+    process_t *proc = vfs_current_process();
+    times->uid = proc ? proc->euid : 0;
+    times->gid = proc ? proc->egid : 0;
+
+    /* NULL implements futimens. Only an explicit empty name with
+     * AT_EMPTY_PATH admits an O_PATH descriptor. */
+    if (path && !path[0] && dirfd == LINUX_AT_FDCWD)
+        path = ".";
+    if (!path || !path[0]) {
+        vfs_file_t *file = path ? fd_lookup_any_ref(proc, dirfd) : fd_lookup_ref(proc, dirfd);
+        if (!file)
+            return -EBADF;
+        namespace_enter(0);
+        int rc = file_utimens(file, times);
+        namespace_leave(0);
+        file_release(file);
+        return rc;
+    }
+
+    vfs_file_t *dir;
+    int rc = lookup_at_base(dirfd, path, &dir);
+    if (rc)
+        return rc;
+    vfs_mount_t *m;
+    char abs[VFS_PATH_MAX], sub[VFS_PATH_MAX];
+    uint32_t type;
+    int exists;
+    namespace_enter(0);
+    rc = vfs_resolve_from(proc, dir, path, follow_last, 1, abs, &m, sub, &exists, &type);
+    if (!rc) {
+        if (!exists)
+            rc = -ENOENT;
+        else if (m->read_only)
+            rc = -EROFS;
+        else if (type == VFS_TYPE_SOCKET)
+            rc = -EOPNOTSUPP;
+        else if (m->backend == VFS_BACKEND_TMPFS) {
+            tmpfs_inode_t *ino = tmpfs_lookup(m->fs_private, sub, 0);
+            rc = ino ? tmpfs_utimens_inode(ino, times) : -ENOENT;
+            if (ino)
+                tmpfs_inode_unref(ino);
+        } else if (m->backend == VFS_BACKEND_EXT4) {
+            rc = ext4fs_utimens(m->fs_private, sub, 0, times);
+        } else {
+            rc = -EOPNOTSUPP;
+        }
         mount_unref(m);
     }
     namespace_leave(0);
@@ -6913,17 +7023,15 @@ static int path_file_stat(vfs_file_t *f, vfs_stat_t *out)
     if (base->error == -ENOENT) {
         out->st_nlink = 0;
     } else if (!base->error) {
-        vfs_mount_t *m = mount_lookup_ref(base->path);
+        vfs_mount_t *m;
         char sub[VFS_PATH_MAX];
-        if (m && m->mount_id == base->mount_id &&
-            mount_subpath(m, base->path, sub, sizeof(sub)) == 0) {
+        if (!file_live_path(f, &m, sub)) {
             vfs_stat_t current;
             rc = backend_stat_mode(m, sub, 0, &current);
             if (!rc && current.st_ino == f->inode_ino && current.type == out->type)
                 *out = current;
-        }
-        if (m)
             mount_unref(m);
+        }
     }
     namespace_leave(0);
     return rc;
@@ -6953,12 +7061,23 @@ int vfs_fstat(int fd, vfs_stat_t *out)
         return rc;
     }
     if (f->backend == VFS_BACKEND_EXT4 && f->fs_ctx) {
-        if (ext4fs_fstat((ext4fs_t *)f->fs_ctx, f->u.ext4.handle, f->path, out) == 0) {
+        char sub[VFS_PATH_MAX];
+        vfs_mount_t *m;
+        namespace_enter(0);
+        int rc = file_live_path(f, &m, sub);
+        if (!rc) {
+            rc = ext4fs_fstat(f->fs_ctx, f->u.ext4.handle, sub, out);
+            mount_unref(m);
+        }
+        namespace_leave(0);
+        if (!rc && out->st_ino != f->inode_ino)
+            rc = -ENOENT;
+        if (!rc) {
             out->mode = f->mode;
             vfs_stat_finalize(out, f->inode_dev, f->inode_ino);
-            file_release(f);
-            return 0;
         }
+        file_release(f);
+        return rc;
     }
     if (f->backend == VFS_BACKEND_DEVFS && f->abs_path[0]) {
         int rc = vfs_stat(f->abs_path, out);

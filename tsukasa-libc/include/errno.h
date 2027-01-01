@@ -59,6 +59,8 @@ extern int errno;
 #define ENOSYS          38
 #define ENOTEMPTY       39
 #define ELOOP           40
+#define EOVERFLOW    75
+#define EOPNOTSUPP   95
 #define EAFNOSUPPORT    97
 #define EADDRINUSE      98
 #define ETIMEDOUT      110

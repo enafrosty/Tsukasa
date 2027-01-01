@@ -297,7 +297,7 @@ hosted-check:
 	    ISO_DIR=build/hosted/iso ISO_IMAGE=build/hosted/tsukasa.iso iso-x86_64
 	SKIP_BUILD=1 TSUKASA_ENDURANCE=0 bash scripts/test/run-guest-tests.sh \
 	    build/hosted/tsukasa.iso build/hosted/guest.log
-	@for name in decimal environment dlopen directory openat fstatat realpath readlink readlinkat o_path termios pthread_tls; do \
+	@for name in decimal environment dlopen directory openat fstatat realpath readlink readlinkat o_path utimensat futimens termios pthread_tls; do \
 	    grep -aFq "[TEST] hosted.$$name PASS" build/hosted/guest.log || exit 1; \
 	done
 	@for name in HSTC HSTPIE HSTCXX HSTTHR; do \

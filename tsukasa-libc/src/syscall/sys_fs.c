@@ -235,6 +235,21 @@ int chmod(const char *pathname, mode_t mode)
     return (int)__syscall_check(__syscall2(SYS_chmod, (int64_t)(uintptr_t)pathname, (int64_t)mode));
 }
 
+int utimensat(int dirfd, const char *path, const struct timespec times[2], int flags)
+{
+    if (!path)
+        return (int)__syscall_check(-EINVAL);
+    return (int)__syscall_check(__syscall4(SYS_utimensat, dirfd, (int64_t)path,
+                                          (int64_t)times, flags));
+}
+
+int futimens(int fd, const struct timespec times[2])
+{
+    if (fd < 0)
+        return (int)__syscall_check(-EBADF);
+    return (int)__syscall_check(__syscall4(SYS_utimensat, fd, 0, (int64_t)times, 0));
+}
+
 int fchmod(int fd, mode_t mode)
 {
     return (int)__syscall_check(__syscall2(SYS_fchmod, (int64_t)fd, (int64_t)mode));

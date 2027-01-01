@@ -1011,6 +1011,97 @@ static int path_only_access(int dir)
     return ok && close(file) == 0 && close(priv) == 0;
 }
 
+/* The setuid worker owns its executable but neither root-owned test object. */
+static int utimensat_access(int dir)
+{
+    const struct timespec explicit[2] = {{100, 0}, {200, 0}};
+    const struct timespec now[2] = {{0, UTIME_NOW}, {0, UTIME_NOW}};
+    const struct timespec mixed[2] = {{0, UTIME_NOW}, {0, UTIME_OMIT}};
+    struct stat st;
+    return utimensat(dir, "private/child", NULL, 0) == -1 && errno == EACCES &&
+           utimensat(dir, "file", NULL, 0) == -1 && errno == EACCES &&
+           utimensat(dir, "file", explicit, 0) == -1 && errno == EPERM &&
+           utimensat(dir, "writable", NULL, 0) == 0 &&
+           utimensat(dir, "writable", now, 0) == 0 &&
+           utimensat(dir, "writable", mixed, 0) == -1 && errno == EPERM &&
+           utimensat(dir, "writable", explicit, 0) == -1 && errno == EPERM &&
+           utimensat(AT_FDCWD, "/tmp/at-worker", explicit, 0) == 0 &&
+           stat("/tmp/at-worker", &st) == 0 && st.st_atime == 100 && st.st_mtime == 200;
+}
+
+static const char *test_utimensat(void)
+{
+    const char *base = "/tmp/ts-time";
+    const char *moved = "/tmp/ts-time-moved";
+    const char *file = "/tmp/ts-time-moved/file";
+    const char *link = "/tmp/ts-time-moved/link";
+    const char *bad = (const char *)(uintptr_t)0xffffffff80000000ULL;
+    const struct timespec explicit[2] = {{-3, 999999999}, {5000000000LL, 1}};
+    const struct timespec extremes[2] = {{INT64_MIN, 0}, {INT64_MAX, 0}};
+    const struct timespec omit[2] = {{INT64_MIN, UTIME_OMIT}, {INT64_MAX, UTIME_OMIT}};
+    const struct timespec mixed[2] = {{INT64_MAX, UTIME_NOW}, {INT64_MIN, UTIME_OMIT}};
+    struct timespec invalid[2] = {{123, 0}, {456, 1000000000}};
+    struct timespec before, after;
+    struct stat st;
+    test_linux_x86_64_stat_t meta;
+
+    if (mkdir(base, 0700) != 0)
+        return "mkdir";
+    int dir = open(base, O_DIRECTORY | O_PATH);
+    int fd = openat(dir, "file", O_CREAT | O_EXCL | O_RDWR, 0600);
+    int copy = dup(dir);
+    if (dir < 0 || fd < 0 || copy < 0 || close(dir) != 0 ||
+        utimensat(dir, "file", NULL, 0) != -1 || errno != EBADF ||
+        rename(base, moved) != 0 || mkdir(base, 0700) != 0 || symlink("file", link) != 0)
+        return "directory descriptor setup";
+    if (utimensat(copy, "link", explicit, 0) != 0 || fstat(fd, &st) != 0 ||
+        st.st_atime != -3 || st.st_mtime != 5000000000LL ||
+        utimensat(999, link, extremes, AT_SYMLINK_NOFOLLOW) != 0 ||
+        lstat(link, &st) != 0 || st.st_atime != INT64_MIN || st.st_mtime != INT64_MAX ||
+        linux_newfstatat(copy, "file", &meta, 0) != 0 || meta.st_atim.tv_sec != -3 ||
+        meta.st_mtim.tv_sec != 5000000000LL || meta.st_atim.tv_nsec || meta.st_mtim.tv_nsec)
+        return "follow, no-follow or whole-second conversion";
+    if (__syscall4(SYS_utimensat, AT_FDCWD, 0, 0, 0) != -EFAULT ||
+        __syscall4(SYS_utimensat, fd, 0, 0, AT_SYMLINK_NOFOLLOW) != -EINVAL ||
+        utimensat(fd, NULL, NULL, 0) != -1 || errno != EINVAL ||
+        utimensat(copy, bad, NULL, 0) != -1 || errno != EFAULT ||
+        utimensat(copy, "file", (const struct timespec *)bad, 0) != -1 || errno != EFAULT ||
+        utimensat(copy, "file", NULL, 0x40000000) != -1 || errno != EINVAL ||
+        utimensat(fd, "file", NULL, 0) != -1 || errno != ENOTDIR ||
+        utimensat(copy, "", NULL, 0) != -1 || errno != ENOENT ||
+        utimensat(copy, "file", invalid, 0) != -1 || errno != EINVAL)
+        return "bad pointer, flags, descriptor, path or nanoseconds";
+    invalid[0].tv_nsec = -1;
+    invalid[1].tv_nsec = 0;
+    if (futimens(fd, invalid) != -1 || errno != EINVAL ||
+        utimensat(copy, "missing", omit, 0) != 0 || futimens(fd, omit) != 0 ||
+        fstat(fd, &st) != 0 || st.st_atime != -3 || st.st_mtime != 5000000000LL ||
+        st.st_ctime != meta.st_ctim.tv_sec)
+        return "invalid or omitted times changed metadata";
+    if (clock_gettime(CLOCK_REALTIME, &before) != 0 ||
+        utimensat(AT_FDCWD, file, mixed, 0) != 0 || fstat(fd, &st) != 0 ||
+        clock_gettime(CLOCK_REALTIME, &after) != 0 || st.st_atime < before.tv_sec ||
+        st.st_atime > after.tv_sec || st.st_mtime != 5000000000LL || st.st_ctime != st.st_atime)
+        return "NOW and OMIT";
+    int pathfd = open(file, O_PATH);
+    if (pathfd < 0 || futimens(pathfd, explicit) != -1 || errno != EBADF ||
+        utimensat(pathfd, "", extremes, AT_EMPTY_PATH) != 0 ||
+        fstat(fd, &st) != 0 || st.st_atime != INT64_MIN || st.st_mtime != INT64_MAX ||
+        close(pathfd) != 0 || unlink(file) != 0 ||
+        utimensat(copy, "link", NULL, 0) != -1 || errno != ENOENT ||
+        utimensat(copy, "link", explicit, AT_SYMLINK_NOFOLLOW) != 0 ||
+        lstat(link, &st) != 0 || st.st_atime != -3 || st.st_mtime != 5000000000LL)
+        return "path descriptor or dangling link";
+    if (futimens(fd, NULL) != 0 || fstat(fd, &st) != 0 ||
+        clock_gettime(CLOCK_REALTIME, &after) != 0 || st.st_atime < before.tv_sec ||
+        st.st_atime > after.tv_sec || st.st_atime != st.st_mtime || st.st_mtime != st.st_ctime ||
+        close(fd) != 0 || futimens(fd, NULL) != -1 || errno != EBADF)
+        return "unlinked or closed descriptor";
+    if (close(copy) != 0 || unlink(link) != 0 || rmdir(base) != 0 || rmdir(moved) != 0)
+        return "cleanup";
+    return NULL;
+}
+
 static const char *test_path_only(void)
 {
     const char *root = "/tmp/ts-path";
@@ -1132,7 +1223,10 @@ static int test_openat_directory(void)
          rename(root, moved) == 0 && mkdir(root, 0755) == 0 && mkdir(nested, 0755) == 0 &&
          openat_reads_marker(dir, "sub/file") && openat_reads_marker(copy, "file") &&
          openat_shared_files(copy) &&
-         mkdir("/tmp/at-moved/sub/private", 0700) == 0 && openat_permissions(copy) &&
+         mkdir("/tmp/at-moved/sub/private", 0700) == 0 &&
+         mkdir("/tmp/at-moved/sub/writable", 0700) == 0 &&
+         chmod("/tmp/at-moved/sub/writable", 0777) == 0 && openat_permissions(copy) &&
+         rmdir("/tmp/at-moved/sub/writable") == 0 &&
          rmdir("/tmp/at-moved/sub/private") == 0;
     if (copy >= 0)
         close(copy);
@@ -1163,7 +1257,8 @@ static int real_main(int argc, char **argv, char **envp)
         int dir = atoi(argv[2]);
         test_linux_x86_64_stat_t st;
         char buf[8];
-        return path_only_access(dir) && linux_readlinkat(dir, "link", buf, sizeof(buf)) == 4 &&
+        return path_only_access(dir) && utimensat_access(dir) &&
+               linux_readlinkat(dir, "link", buf, sizeof(buf)) == 4 &&
                linux_readlinkat(dir, "private/child", buf, sizeof(buf)) == -EACCES &&
                linux_readlinkat(-100, "/tmp/at-moved/sub/private/child", buf, sizeof(buf)) == -EACCES &&
                linux_newfstatat(dir, "file", &st, 0) == 0 &&
@@ -1193,7 +1288,7 @@ static int real_main(int argc, char **argv, char **envp)
         return run_worker_pty_job(argv[2]);
 
     int passed = 0;
-    int total = 49;
+    int total = 50;
 
     /* Test 1: Stack frame alignment (rsp % 16 == 8 on function entry). */
     if ((s_entry_rsp & 0xF) != 8) {
@@ -3900,6 +3995,14 @@ static int real_main(int argc, char **argv, char **envp)
         return 1;
     }
     TSK_TEST_PASS("syscalls", "openat_directory");
+    passed++;
+
+    const char *time_error = test_utimensat();
+    if (time_error) {
+        TSK_TEST_FAIL("syscalls", "utimensat", time_error);
+        return 1;
+    }
+    TSK_TEST_PASS("syscalls", "utimensat");
     passed++;
 
     const char *path_error = test_path_only();
