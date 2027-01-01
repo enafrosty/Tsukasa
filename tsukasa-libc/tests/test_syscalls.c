@@ -3287,7 +3287,8 @@ static int real_main(int argc, char **argv, char **envp)
         }
 
         /* Part B: Ctrl+Z -> SIGTSTP (WIFSTOPPED) -> SIGCONT (WIFCONTINUED) -> SIGKILL */
-        if (ok) {
+        /* Race Ctrl+Z against the worker's first sleep on another CPU. */
+        for (int round = 0; ok && round < 32; round++) {
             int mfd = open("/dev/ptmx", O_RDWR);
             unsigned int ptn = 0;
             int unlock = 0;
@@ -3311,9 +3312,13 @@ static int real_main(int argc, char **argv, char **envp)
                     if (write(mfd, &ctrl_z, 1) != 1)
                         ok = 0;
 
+                    /* Keep the immediate wait and also exercise late observers. */
+                    if (round != 0)
+                        usleep(1000);
                     int st = 0;
                     if (waitpid(cpid, &st, WUNTRACED) != cpid ||
                         !WIFSTOPPED(st) || WSTOPSIG(st) != SIGTSTP) {
+                        printf("PTY stop round %d pid=%d status=0x%x\n", round, cpid, st);
                         ok = 0;
                     }
                     if (ok && waitpid(cpid, &st, WNOHANG | WUNTRACED) != 0)
@@ -3324,8 +3329,11 @@ static int real_main(int argc, char **argv, char **envp)
                     if (ok && (waitpid(cpid, &st, WCONTINUED) != cpid || !WIFCONTINUED(st)))
                         ok = 0;
 
-                    kill(cpid, SIGKILL);
-                    waitpid(cpid, &st, 0);
+                    if (kill(cpid, SIGKILL) != 0)
+                        ok = 0;
+                    if (waitpid(cpid, &st, 0) != cpid ||
+                        !WIFSIGNALED(st) || WTERMSIG(st) != SIGKILL)
+                        ok = 0;
                 }
             }
             if (mfd >= 0)
