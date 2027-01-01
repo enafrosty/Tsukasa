@@ -63,7 +63,7 @@ Every `.c`, `.h`, `.asm`, `.s`, and shell script must open with the Project Tsuk
 
 ## Kernel & Syscall Invariants
 
-1. **Validate Every User Pointer**: Any syscall or driver entrypoint accepting a Ring-3 pointer must validate buffers with `vmm_validate_user_ptr()` (via `user_ok(ptr, len)` / `user_str_ok(ptr)` in `syscall/syscall_table.c`) and return `-EFAULT` on invalid ranges.
+1. **Validate Every User Pointer**: Any syscall or driver entrypoint accepting a Ring-3 pointer must validate buffers with `vmm_validate_user_ptr()` (via `user_ok(ptr, len, need_write)` / `user_str_ok(ptr)` in `syscall/syscall_table.c`) and return `-EFAULT` on invalid ranges.
 2. **Respect Interrupt & Lock Contexts**: Never allocate heap memory, sleep, or call blocking VFS operations inside an interrupt handler or while holding a spinlock (`spin_lock_irqsave`). Follow the lock hierarchy:
    `VFS / Mount Lock` -> `Page Cache Lock` -> `Driver / Device Lock` -> `Scheduler Lock`.
 3. **Keep Policy Out of Kernel Space**: Window management, desktop shell widgets, and GUI layout belong in `vanilla/`, not the kernel.
