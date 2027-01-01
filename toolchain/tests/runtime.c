@@ -153,6 +153,41 @@ static int check_readlinkat(void)
            memcmp(buf, "tsh!!!!!", sizeof(buf)) == 0;
 }
 
+static int check_o_path(void)
+{
+    int dir = open("/bin", O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0)
+        return 0;
+
+    int file = openat(dir, "TSH.ELF", O_PATH | O_RDWR);
+    int link = openat(dir, "TSH.ELF", O_PATH | O_NOFOLLOW);
+    int copy = link >= 0 ? dup(link) : -1;
+    int ok = close(dir) == 0;
+    if (link >= 0 && close(link) != 0)
+        ok = 0;
+
+    struct stat expected, actual;
+    char buf[4];
+    memset(buf, '!', sizeof(buf));
+    ok = ok && file >= 0 && copy >= 0 &&
+         stat("/bin/tsh", &expected) == 0 &&
+         fstat(file, &actual) == 0 && S_ISREG(actual.st_mode) &&
+         actual.st_dev == expected.st_dev && actual.st_ino == expected.st_ino &&
+         read(file, buf, 1) == -1 && errno == EBADF &&
+         write(file, buf, 1) == -1 && errno == EBADF &&
+         fstatat(file, "child", &actual, 0) == -1 && errno == ENOTDIR &&
+         lstat("/bin/TSH.ELF", &expected) == 0 &&
+         fstatat(copy, "", &actual, AT_EMPTY_PATH) == 0 && S_ISLNK(actual.st_mode) &&
+         actual.st_dev == expected.st_dev && actual.st_ino == expected.st_ino &&
+         hosted_readlinkat(copy, "", buf, sizeof(buf)) == 3 &&
+         memcmp(buf, "tsh!", sizeof(buf)) == 0;
+    if (file >= 0 && close(file) != 0)
+        ok = 0;
+    if (copy >= 0 && close(copy) != 0)
+        ok = 0;
+    return ok && hosted_readlinkat(copy, "", buf, sizeof(buf)) == -1 && errno == EBADF;
+}
+
 static int check_path(void)
 {
     char *path = realpath("/bin/../bin", NULL);
@@ -187,6 +222,7 @@ int main(void)
     check("readlink", readlink("/bin/TSH.ELF", buf, sizeof(buf)) == 3 &&
                       memcmp(buf, "tsh!", 4) == 0);
     check("readlinkat", check_readlinkat());
+    check("o_path", check_o_path());
     check("termios", tcgetattr(0, &tty) == 0 && tcsetattr(0, TCSANOW, &tty) == 0);
     check("pthread_tls", check_threads());
     return failures != 0;

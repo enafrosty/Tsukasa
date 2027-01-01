@@ -989,6 +989,112 @@ static int openat_permissions(int dir)
     return unlink(worker) == 0 && ok;
 }
 
+enum {
+    LINUX_DIRECTORY = 0x10000,
+    LINUX_NOFOLLOW = 0x20000,
+    LINUX_CLOEXEC = 0x80000,
+    LINUX_PATH = 0x200000,
+    EMPTY_PATH = 0x1000
+};
+
+/* Run in the existing unprivileged exec worker. The final object need not
+ * be readable or searchable, but each intermediate component must be. */
+static int path_only_access(int dir)
+{
+    int file = linux_openat(dir, "file", LINUX_PATH);
+    int priv = open("/tmp/at-moved/sub/private", O_PATH | O_DIRECTORY);
+    struct stat st;
+    int ok = file >= 0 && priv >= 0 && fstat(file, &st) == 0 && S_ISREG(st.st_mode) &&
+             linux_openat(priv, "child", LINUX_PATH) == -EACCES &&
+             linux_openat(dir, "private/child", LINUX_PATH) == -EACCES &&
+             open("/tmp/at-moved/sub/private/child", O_PATH) == -1 && errno == EACCES;
+    return ok && close(file) == 0 && close(priv) == 0;
+}
+
+static const char *test_path_only(void)
+{
+    const char *root = "/tmp/ts-path";
+    const char *moved = "/tmp/ts-path-moved";
+    const char *bad = (const char *)(uintptr_t)0xffffffff80000000ULL;
+    struct stat orig, st;
+    test_linux_x86_64_stat_t meta;
+    char buf[64] = {0};
+    if (mkdir(root, 0700) != 0)
+        return "mkdir";
+    int dir = open(root, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    int data = openat(dir, "file", O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (dir < 0 || data < 0 || write(data, "o", 1) != 1 || fstat(data, &orig) != 0 ||
+        close(data) != 0 || symlink("file", "/tmp/ts-path/link") != 0)
+        return "directory-relative creation";
+    int copy = dup(dir);
+    if (copy < 0 || fcntl(dir, F_GETFD, 0) != FD_CLOEXEC || fcntl(copy, F_GETFD, 0) != 0 ||
+        close(dir) != 0 || linux_openat(dir, "file", LINUX_PATH) != -EBADF ||
+        rename(root, moved) != 0 || mkdir(root, 0700) != 0 || !openat_reads_marker(copy, "file") ||
+        linux_readlinkat(copy, "link", buf, sizeof(buf)) != 4 || memcmp(buf, "file", 4) ||
+        linux_newfstatat(copy, "link", &meta, 0) != 0 || !same_metadata(&meta, &orig))
+        return "renamed directory duplicate";
+
+    int fd = openat(copy, "link", O_PATH | O_TRUNC | O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0 || fcntl(fd, F_GETFL) != O_PATH ||
+        linux_openat(copy, "missing", LINUX_PATH | 0x40) != -ENOENT ||
+        linux_openat(copy, "file", LINUX_PATH | LINUX_DIRECTORY) != -ENOTDIR ||
+        linux_openat(copy, "link", LINUX_PATH | LINUX_DIRECTORY | LINUX_NOFOLLOW) != -ENOTDIR ||
+        linux_openat(fd, "child", LINUX_PATH) != -ENOTDIR ||
+        linux_openat(copy, bad, LINUX_PATH) != -EFAULT || open(bad, O_PATH) != -1 || errno != EFAULT)
+        return "ignored flags, path validation or type checks";
+    if (rename("/tmp/ts-path-moved/file", "/tmp/ts-path-moved/renamed") != 0 ||
+        fstat(fd, &st) != 0 || st.st_ino != orig.st_ino || st.st_size != 1 ||
+        linux_newfstatat(fd, "", &meta, EMPTY_PATH) != 0 || !same_metadata(&meta, &orig) ||
+        linux_newfstatat(fd, "", (void *)bad, EMPTY_PATH) != -EFAULT ||
+        linux_readlinkat(fd, "", buf, sizeof(buf)) != -ENOENT)
+        return "renamed target metadata";
+
+    struct pollfd pfd = { .fd = fd, .events = POLLIN | POLLOUT };
+    int avail;
+    if (read(fd, buf, 1) != -1 || errno != EBADF || write(fd, "x", 1) != -1 || errno != EBADF ||
+        lseek(fd, 0, SEEK_SET) != -1 || errno != EBADF || fsync(fd) != -1 || errno != EBADF ||
+        ftruncate(fd, 0) != -1 || errno != EBADF || getdents64(copy, buf, sizeof(buf)) != -1 ||
+        errno != EBADF || mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0) != MAP_FAILED || errno != EBADF)
+        return "data operation on a path descriptor";
+    if (__syscall6(SYS_sendto, fd, (long)buf, 1, 0, 0, 0) != -EBADF ||
+        __syscall6(SYS_recvfrom, fd, (long)buf, 1, 0, 0, 0) != -EBADF)
+        return "socket I/O on a path descriptor";
+    if (fcntl(fd, F_SETFL, O_APPEND) != -1 || errno != EBADF ||
+        fchmod(fd, 0) != -1 || errno != EBADF || fchown(fd, 42, 42) != -1 || errno != EBADF ||
+        flock(fd, LOCK_EX | LOCK_NB) != -1 || errno != EBADF ||
+        ioctl(fd, FIONREAD, &avail) != -1 || errno != EBADF ||
+        poll(&pfd, 1, 0) != 1 || pfd.revents != POLLNVAL || close(fd) != 0)
+        return "control operation on a path descriptor";
+
+    /* The renamed target left a dangling link. Replace the original name
+     * and verify the duplicate still names the old link itself. */
+    int link = linux_openat(copy, "link", LINUX_PATH | LINUX_NOFOLLOW | LINUX_CLOEXEC);
+    int alias = fcntl(link, F_DUPFD_CLOEXEC, 0);
+    if (link < 0 || alias < 0 || fcntl(link, F_GETFD, 0) != FD_CLOEXEC ||
+        fcntl(alias, F_GETFD, 0) != FD_CLOEXEC || close(link) != 0 ||
+        linux_readlinkat(link, "", buf, sizeof(buf)) != -EBADF ||
+        lstat("/tmp/ts-path-moved/link", &orig) != 0 ||
+        rename("/tmp/ts-path-moved/link", "/tmp/ts-path-moved/old") != 0 ||
+        symlink("other", "/tmp/ts-path-moved/link") != 0)
+        return "link duplication and replacement";
+    memset(buf, '!', sizeof(buf));
+    if (fstat(alias, &st) != 0 || !S_ISLNK(st.st_mode) || st.st_ino != orig.st_ino ||
+        linux_newfstatat(alias, NULL, &meta, EMPTY_PATH) != 0 || !same_metadata(&meta, &orig) ||
+        linux_readlinkat(alias, "", (char *)bad, 1) != -EFAULT ||
+        linux_readlinkat(alias, "", buf, 3) != 3 || memcmp(buf, "fil!", 4) ||
+        linux_readlinkat(alias, "", buf, sizeof(buf)) != 4 || memcmp(buf, "file!", 5))
+        return "link metadata and empty-path reads";
+    if (unlink("/tmp/ts-path-moved/old") != 0 ||
+        linux_readlinkat(alias, "", buf, sizeof(buf)) != 4 || memcmp(buf, "file", 4) ||
+        fstat(alias, &st) != 0 || st.st_ino != orig.st_ino)
+        return "unlinked link identity";
+    if (close(alias) != 0 || close(copy) != 0 || unlink("/tmp/ts-path-moved/link") != 0 ||
+        unlink("/tmp/ts-path-moved/renamed") != 0 ||
+        rmdir(root) != 0 || rmdir(moved) != 0)
+        return "cleanup";
+    return NULL;
+}
+
 static int test_openat_directory(void)
 {
     enum { CREATE = 0x40 | 0x80 | 2, NOFOLLOW = 0x20000 };
@@ -1057,7 +1163,7 @@ static int real_main(int argc, char **argv, char **envp)
         int dir = atoi(argv[2]);
         test_linux_x86_64_stat_t st;
         char buf[8];
-        return linux_readlinkat(dir, "link", buf, sizeof(buf)) == 4 &&
+        return path_only_access(dir) && linux_readlinkat(dir, "link", buf, sizeof(buf)) == 4 &&
                linux_readlinkat(dir, "private/child", buf, sizeof(buf)) == -EACCES &&
                linux_readlinkat(-100, "/tmp/at-moved/sub/private/child", buf, sizeof(buf)) == -EACCES &&
                linux_newfstatat(dir, "file", &st, 0) == 0 &&
@@ -1087,7 +1193,7 @@ static int real_main(int argc, char **argv, char **envp)
         return run_worker_pty_job(argv[2]);
 
     int passed = 0;
-    int total = 48;
+    int total = 49;
 
     /* Test 1: Stack frame alignment (rsp % 16 == 8 on function entry). */
     if ((s_entry_rsp & 0xF) != 8) {
@@ -3796,6 +3902,14 @@ static int real_main(int argc, char **argv, char **envp)
     TSK_TEST_PASS("syscalls", "openat_directory");
     passed++;
 
+    const char *path_error = test_path_only();
+    if (path_error) {
+        TSK_TEST_FAIL("syscalls", "path_only", path_error);
+        return 1;
+    }
+    TSK_TEST_PASS("syscalls", "path_only");
+    passed++;
+
     /* The external loader passes Linux flag values, including O_RDONLY = 0. */
     {
         const char *path = "/tmp/abi-open";
@@ -3822,7 +3936,7 @@ static int real_main(int argc, char **argv, char **envp)
             __syscall4(257, -1, (long)relative, 0, 0) != -EBADF ||
             __syscall4(257, -100, (long)"", 0, 0) != -ENOENT ||
             __syscall4(257, -100, (long)path, 3, 0) != -EINVAL ||
-            __syscall4(257, -100, (long)path, 0x200000, 0) != -EINVAL ||
+            __syscall4(257, -100, (long)path, 0x40000000, 0) != -EINVAL ||
             __syscall4(257, -100, (long)path, 0x10000, 0) != -ENOTDIR)
             ok = 0;
         unlink(path);

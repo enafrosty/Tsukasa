@@ -191,8 +191,11 @@ _Static_assert(sizeof(vfs_stat_t) == sizeof(struct tsukasa_stat),
 static long sys_open(long path, long flags, long mode, long a4, long a5, long a6)
 {
     (void)a4; (void)a5; (void)a6;
-    if (!user_str_ok(path)) return -EFAULT;
-    int r = vfs_open_flags_mode((const char *)(uintptr_t)path, (int)flags, (int)mode);
+    char name[VFS_PATH_MAX];
+    int rc = user_str_copy(path, name, sizeof(name));
+    if (rc)
+        return rc;
+    int r = vfs_open_flags_mode(name, (int)flags, (int)mode);
     return (r == -1) ? -ENOENT : (long)r;
 }
 
@@ -1419,6 +1422,8 @@ static long sys_sendto(long fd, long buf, long len, long flags,
     (void)flags; (void)dest_addr; (void)addrlen;
     if (len < 0)
         return -EINVAL;
+    if (vfs_fd_has_mode((int)fd, VFS_MODE_WRITE) != 0)
+        return -EBADF;
     if (len == 0)
         return 0;
     if (!user_ok(buf, len, 0))
@@ -1437,6 +1442,8 @@ static long sys_recvfrom(long fd, long buf, long len, long flags,
     (void)flags; (void)src_addr; (void)addrlen;
     if (len < 0)
         return -EINVAL;
+    if (vfs_fd_has_mode((int)fd, VFS_MODE_READ) != 0)
+        return -EBADF;
     if (len == 0)
         return 0;
     if (!user_ok(buf, len, 1))

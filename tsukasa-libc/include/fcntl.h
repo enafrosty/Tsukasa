@@ -30,6 +30,9 @@
 #define O_NOFOLLOW  0x0080
 #define O_DIRECTORY 0x0100
 #define O_CLOEXEC   0x0200
+#define O_PATH      0x200000
+
+#define AT_FDCWD    (-100)
 
 #define F_DUPFD         0
 #define F_GETFL         1
@@ -40,6 +43,7 @@
 #define FD_CLOEXEC      1
 
 int open(const char *pathname, int flags, ...);
+int openat(int dirfd, const char *pathname, int flags, ...);
 int fcntl(int fd, int cmd, ...);
 
 #endif /* _TSUKASA_FCNTL_H */
