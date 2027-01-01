@@ -6,7 +6,7 @@ All notable changes to Project Tsukasa are documented in this file.
 
 ### Since the December 31, 2026 nightly
 
-- Resolve relative `openat` paths using live directory descriptors, including after a directory rename or descriptor duplication.
+- Resolve relative `openat` and `newfstatat` paths using live directory descriptors, including after a directory rename or descriptor duplication.
 - Prevent missed Unix socket accept wakeups and bound writes to peer address buffers.
 - Exercise ext4 and FAT32 together on separate disposable images.
 - Build an external mlibc sysroot and run hosted C, C++, shared-library and thread tests. Add file operations used by the loader and initial `readlinkat` support.

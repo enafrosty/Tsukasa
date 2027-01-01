@@ -41,7 +41,7 @@ The kernel uses local APIC timers for scheduling and supports HPET and TSC timek
 
 ## Files and devices
 
-File descriptors refer to open files. A live directory descriptor can anchor `openat` across a rename. Metadata and symbolic-link operations have their own flag and path rules. The [page cache](../mm/pagecache.c) supports file-backed I/O. The tree includes tmpfs, ext4 via lwext4, FAT32, device and process filesystems.
+File descriptors refer to open files. A live directory descriptor can anchor `openat` and `newfstatat` across a rename. Metadata and symbolic-link operations have their own flag and path rules. The [page cache](../mm/pagecache.c) supports file-backed I/O. The tree includes tmpfs, ext4 via lwext4, FAT32, device and process filesystems.
 
 ATA, AHCI, VirtIO block and NVMe expose disks through the block layer. [Storage tests](AUTOMATED_TESTING.md) distinguish controller discovery from writes, installation, reboot persistence and host filesystem checks.
 

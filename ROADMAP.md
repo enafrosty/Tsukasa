@@ -24,7 +24,7 @@ Continue checking shutdown, filesystem integrity, service recovery and desktop b
 
 ### UNIX compatibility
 
-- Extend the directory identity support used by `openat` to metadata and link lookups. On main, `newfstatat` and `readlinkat` still have limits for nonempty paths relative to an open directory.
+- Extend the directory identity support used by `openat` and `newfstatat` to `readlinkat`. Relative link lookups still require `AT_FDCWD`.
 - Finish file timestamp operations and validate shell scripts, job control and core utilities on tmpfs and ext4.
 - Build and relocate a reproducible compiler and runtime package. Keep the placeholder bootstrap sysroot out of guest images.
 - Move utilities and then desktop applications to dynamic linking as their dependencies become available. Test the installed image as well as the separate hosted image.
