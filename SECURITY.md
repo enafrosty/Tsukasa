@@ -16,15 +16,15 @@ Please include:
 
 ## Current Security Boundaries
 
-Tsukasa enforces the following protections on `x86_64`:
+Tsukasa is experimental. Use disposable VM disks for testing and keep sensitive data outside the guest. The following mechanisms are implemented on `x86_64`.
 * **User/Kernel Page Isolation**: Higher-half kernel pages omit the `USER` bit in PML4/PDPT/PD/PT entries.
 * **Syscall Pointer Validation**: Userspace pointers passed to system calls are validated via `vmm_validate_user_ptr()` (returning `-EFAULT` on invalid, unmapped, or kernel-half ranges).
 * **Ring-3 Exception Isolation & IST1**: User-mode faults deliver termination/signals without panicking the kernel, and `#DF`/`#NMI` exceptions execute on dedicated per-CPU `IST1` stacks.
-* **Compiler Hardening**: Kernel and userland compile with `-fstack-protector-strong -mstack-protector-guard=global`, `-Wall -Wextra`, and optional `UBSAN=1` instrumentation verified in CI.
+* **Compiler Hardening**: The kernel and native runtime use `-fstack-protector-strong -mstack-protector-guard=global`, `-Wall -Wextra`, and optional `UBSAN=1` instrumentation verified in CI.
 
 ## Planned Hardening
 
 Upcoming security workstreams in [ROADMAP.md](ROADMAP.md) include:
-* Hardware `EFER.NXE`, `SMEP`, `SMAP`, and `UMIP` enforcement.
+* Extend CPU hardening with SMEP, SMAP and UMIP. The kernel already enables EFER.NXE when the CPU advertises NX.
 * Exception-table guarded `copy_from_user` / `copy_to_user` primitives.
 * PIE ASLR, ChaCha20 CSPRNG backing `/dev/urandom` and randomized stack canaries, and multi-user authentication (`login`, `passwd`, `su`, `doas`).

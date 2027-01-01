@@ -12,7 +12,7 @@ Thank you for your interest in contributing to Project Tsukasa! Because a bug in
 2. **Build and boot** the `x86_64` Limine ISO:
    ```bash
    make -j$(nproc) iso-x86_64
-   ./run_qemu.sh
+   bash scripts/ci/boot-test.sh tsukasa.iso boot.log
    ```
 3. **Iterate quickly on GUI code** using the SDL2 host emulator:
    ```bash
@@ -27,7 +27,7 @@ Thank you for your interest in contributing to Project Tsukasa! Because a bug in
 * Never commit directly to `main`. Create a descriptive branch such as `feat/<topic>` or `fix/<topic>`.
 * Keep pull requests focused on a single subsystem or well-scoped change. Note unrelated bugs or follow-ups in the PR description instead of bundling drive-by refactors.
 * Write commit messages and PR descriptions clearly for future maintainers reading `git log`. Keep comments and commit messages free of emojis and em/en dashes.
-* Never edit vendored upstream code (`net/third_party/lwip/`, `fs/third_party/lwext4/`, `vanilla/include/stb_*.h`, `vanilla/devtools/vendor/microui/`, `tsukasa-ports/ports/*`) or generated artifacts (`vanilla/server/default_font.c`, `lib/ksymbols_table.c`, `.limine/`) without documenting upstream provenance in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
+* Never edit vendored upstream code (`net/third_party/lwip/`, `fs/third_party/lwext4/`, `vanilla/include/stb_*.h`, `vanilla/devtools/vendor/microui/`, `tsukasa-ports/ports/*`) or generated artifacts (`vanilla/server/default_font.c`, `lib/ksymbols_table.c`, `.limine/`). Record upstream sources in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
 
 ---
 
@@ -73,7 +73,7 @@ Every `.c`, `.h`, `.asm`, `.s`, and shell script must open with the Project Tsuk
 
 ## Verification Checklist Before Submitting a PR
 
-At minimum, run and report the exact commands you executed on a clean build:
+Use a fresh clone of your branch for each toolchain. Run the following checks from the repository root and report the commands, results and any omissions. Keep valuable disk images outside the checkout. See the [testing guide](docs/AUTOMATED_TESTING.md) for scratch files and optional suites.
 
 1. **Clean Build (LLVM and ideally GCC)**:
    ```bash
@@ -92,5 +92,7 @@ At minimum, run and report the exact commands you executed on a clean build:
    * GUI / Project Vanilla changes: `make -C vanilla host` and `make visual-test`
    * Block driver / VFS / filesystem changes: `python3 scripts/test/test-storage-matrix.py --iso tsukasa.iso --machine both --mode probe --require-driver`
    * Installer / boot / partition changes: `python3 scripts/test/test-installer-e2e.py --iso tsukasa.iso --storage ahci`
+   * Hosted ABI changes require an [external runtime](toolchain/README.md) for `make hosted-check HOSTED_PREFIX=/path/to/x86_64-tsukasa`.
+   * Filesystem changes can also use `bash scripts/test/run-paired-storage-tests.sh tsukasa.iso` for ext4 and FAT32 integrity checks.
 
-Do not disable tests or relax assertions to make CI pass; investigate or report failures transparently in your PR.
+Do not disable tests or relax assertions to make CI pass. Investigate or report failures transparently in your PR.
