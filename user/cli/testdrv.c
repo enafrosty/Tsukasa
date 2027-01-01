@@ -1399,6 +1399,42 @@ static int check_ext4_readlinkat(void)
            sys_unlink("/mnt/e4/wdir/moved/root") == 0 && sys_rename(moved, sub) == 0;
 }
 
+static int check_ext4_path_only(void)
+{
+    enum { PATH_ONLY = 0x200000, DIRECTORY = 0x10000, NOFOLLOW = 0x20000, EMPTY = 0x1000 };
+    const char *sub = "/mnt/e4/wdir/sub";
+    const char *moved = "/mnt/e4/wdir/moved";
+    struct test_linux_stat st, orig;
+    char buf[16] = {0};
+    int dir = sys_openat(-100, sub, PATH_ONLY | DIRECTORY);
+    if (dir < 0)
+        return 0;
+    int file = sys_openat(dir, "new.txt", PATH_ONLY);
+    int ok = file >= 0 && sys_newfstatat(dir, "new.txt", &orig, 0) == 0 &&
+             sys_symlink("missing", "/mnt/e4/wdir/sub/link") == 0;
+    int link = sys_openat(dir, "link", PATH_ONLY | NOFOLLOW);
+    ok = ok && link >= 0 && sys_rename(sub, moved) == 0 &&
+         sys_rename("/mnt/e4/wdir/moved/new.txt", "/mnt/e4/wdir/moved/other") == 0 &&
+         sys_newfstatat(dir, "other", &st, 0) == 0 && st.ino == orig.ino &&
+         sys_chmod("/mnt/e4/wdir/moved/other", 0600) == 0 &&
+         sys_newfstatat(file, "", &st, EMPTY) == 0 && st.ino == orig.ino && st.size == 5 &&
+         (st.mode & 0777) == 0600 && sys_chmod("/mnt/e4/wdir/moved/other", 0640) == 0 &&
+         read(file, buf, 1) == -9 && /* EBADF */
+         dup2(link, file) == file;
+    if (link >= 0)
+        close(link);
+    ok = ok && sys_rename("/mnt/e4/wdir/moved/link", "/mnt/e4/wdir/moved/alias") == 0 &&
+         sys_newfstatat(file, "", &st, EMPTY) == 0 && (st.mode & 0170000) == 0120000 &&
+         sys_readlinkat(file, "", buf, sizeof(buf)) == 7 && str_eq_local(buf, "missing") &&
+         sys_umount2("/mnt/e4", 0) == -16; /* EBUSY */
+    if (file >= 0)
+        close(file);
+    close(dir);
+    return ok && sys_unlink("/mnt/e4/wdir/moved/alias") == 0 &&
+           sys_rename("/mnt/e4/wdir/moved/other", "/mnt/e4/wdir/moved/new.txt") == 0 &&
+           sys_rename(moved, sub) == 0;
+}
+
 static void test_ext4_fat32_images(void)
 {
     struct test_vfs_stat st;
@@ -1554,6 +1590,12 @@ static void test_ext4_fat32_images(void)
         goto umount_fail;
     }
     dprintf(1, "[TEST] readlinkat_ext4 PASS\n");
+
+    if (!check_ext4_path_only()) {
+        dprintf(1, "[TEST] path_only_ext4 FAIL\n");
+        goto umount_fail;
+    }
+    dprintf(1, "[TEST] path_only_ext4 PASS\n");
 
     test_permission_tools(1);
 

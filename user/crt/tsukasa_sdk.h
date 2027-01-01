@@ -28,6 +28,10 @@
 #define TSK_O_APPEND 0x0004
 #define TSK_O_CREAT  0x0008
 #define TSK_O_TRUNC  0x0010
+#define TSK_O_NOFOLLOW  0x0080
+#define TSK_O_DIRECTORY 0x0100
+#define TSK_O_CLOEXEC   0x0200
+#define TSK_O_PATH      0x200000
 
 /* Thin wrappers over the flat Linux-numbered syscall table (syscall/syscall_table.c), entered via the... */
 long read(int fd, void *buf, size_t count);

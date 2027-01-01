@@ -41,7 +41,11 @@ The kernel uses local APIC timers for scheduling and supports HPET and TSC timek
 
 ## Files and devices
 
-File descriptors refer to open files. A live directory descriptor can anchor `openat` and `newfstatat` across a rename. Metadata and symbolic-link operations have their own flag and path rules. The [page cache](../mm/pagecache.c) supports file-backed I/O. The tree includes tmpfs, ext4 via lwext4, FAT32, device and process filesystems.
+File descriptors refer to open files. A live directory descriptor can anchor `openat`, `newfstatat` and `readlinkat` across a rename. The [page cache](../mm/pagecache.c) supports file-backed I/O. The tree includes tmpfs, ext4 via lwext4, FAT32, device and process filesystems.
+
+`open` and `openat` accept `O_PATH` for metadata and directory traversal without opening a device or granting data access. Only `O_DIRECTORY`, `O_NOFOLLOW` and `O_CLOEXEC` modify a path-only open. Search permission is required on traversed directories. Use `fstat` or `newfstatat` with `AT_EMPTY_PATH` for metadata. With `O_NOFOLLOW`, a final symlink is itself the object and `readlinkat(fd, "", ...)` reads its target. The external mlibc build currently requires the raw `readlinkat` syscall.
+
+Duplicates share the object and its immutable link target. tmpfs pins the inode. Other filesystems refresh metadata through the tracked name while mount, inode and type match. A detached name retains opening metadata, so later changes through other handles may be invisible. FAT32 aliases, synthetic inode numbers and mount replacement limit identity tracking. The VFS retains its 256-byte path buffer and 31-component depth limit. Native `open` and `fcntl` use Tsukasa constants. Syscall 257 takes Linux flags, which native libc translates. Linux and Tsukasa `fcntl` command numbers differ for status and descriptor flags. Hosted callers cannot assume Linux `fcntl` semantics. No new descriptor-relative operations are provided beyond the existing syscall set.
 
 ATA, AHCI, VirtIO block and NVMe expose disks through the block layer. [Storage tests](AUTOMATED_TESTING.md) distinguish controller discovery from writes, installation, reboot persistence and host filesystem checks.
 

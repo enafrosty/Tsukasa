@@ -88,13 +88,46 @@ ssize_t write(int fd, const void *buf, size_t count)
 int open(const char *pathname, int flags, ...)
 {
     int mode = 0;
-    if (flags & O_CREAT) {
+    if ((flags & O_CREAT) && !(flags & O_PATH)) {
         __builtin_va_list ap;
         __builtin_va_start(ap, flags);
         mode = __builtin_va_arg(ap, int);
         __builtin_va_end(ap);
     }
     return (int)__syscall_check(__syscall3(SYS_open, (int64_t)(uintptr_t)pathname, (int64_t)flags, (int64_t)mode));
+}
+
+/* SYS_openat uses Linux x86_64 flags, unlike native SYS_open. */
+int openat(int dirfd, const char *pathname, int flags, ...)
+{
+    int mode = 0;
+    int bits = 0;
+    if (flags & O_PATH) {
+        bits = 0x200000;
+    } else {
+        if (flags & ~(O_RDWR | O_APPEND | O_CREAT | O_TRUNC | O_NONBLOCK |
+                      O_EXCL | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC)) {
+            errno = EINVAL;
+            return -1;
+        }
+        if (flags & O_CREAT) {
+            __builtin_va_list ap;
+            __builtin_va_start(ap, flags);
+            mode = __builtin_va_arg(ap, int);
+            __builtin_va_end(ap);
+            bits |= 0x40;
+        }
+        if (flags & O_WRONLY) bits |= (flags & O_RDONLY) ? 2 : 1;
+        if (flags & O_EXCL) bits |= 0x80;
+        if (flags & O_TRUNC) bits |= 0x200;
+        if (flags & O_APPEND) bits |= 0x400;
+        if (flags & O_NONBLOCK) bits |= 0x800;
+    }
+    if (flags & O_DIRECTORY) bits |= 0x10000;
+    if (flags & O_NOFOLLOW) bits |= 0x20000;
+    if (flags & O_CLOEXEC) bits |= 0x80000;
+    return (int)__syscall_check(__syscall4(SYS_openat, dirfd, (int64_t)(uintptr_t)pathname,
+                                          bits, mode));
 }
 
 int close(int fd)
@@ -134,12 +167,14 @@ int pipe(int pipefd[2])
 
 int fcntl(int fd, int cmd, ...)
 {
-    void *arg = NULL;
-    __builtin_va_list ap;
-    __builtin_va_start(ap, cmd);
-    arg = __builtin_va_arg(ap, void *);
-    __builtin_va_end(ap);
-    return (int)__syscall_check(__syscall3(SYS_fcntl, (int64_t)fd, (int64_t)cmd, (int64_t)(uintptr_t)arg));
+    int arg = 0;
+    if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC || cmd == F_SETFD || cmd == F_SETFL) {
+        __builtin_va_list ap;
+        __builtin_va_start(ap, cmd);
+        arg = __builtin_va_arg(ap, int);
+        __builtin_va_end(ap);
+    }
+    return (int)__syscall_check(__syscall3(SYS_fcntl, fd, cmd, arg));
 }
 
 int stat(const char *pathname, struct stat *statbuf)

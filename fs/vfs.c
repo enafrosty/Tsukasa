@@ -116,7 +116,7 @@ typedef struct vfs_timerfd {
     struct vfs_timerfd *list_next;
 } vfs_timerfd_t;
 
-/* One live name per open directory description, shared by dup and fork.
+/* One live name per directory or path-only description, shared by dup and fork.
  * Keep this separate from the immutable paths used by older file operations. */
 typedef struct vfs_dir_base {
     struct vfs_dir_base *next;
@@ -126,6 +126,14 @@ typedef struct vfs_dir_base {
     char path[VFS_PATH_MAX];
 } vfs_dir_base_t;
 
+/* No backend data handle or device open for O_PATH. Link contents are
+ * immutable, even if the original name is removed or replaced. */
+typedef struct vfs_path_info {
+    vfs_stat_t stat;
+    size_t link_len;
+    char link[];
+} vfs_path_info_t;
+
 typedef struct vfs_file {
     int refcount;
     spinlock_t lock;
@@ -134,6 +142,7 @@ typedef struct vfs_file {
     int dirty;
     int is_dir;
     vfs_dir_base_t *dir_base;
+    vfs_path_info_t *path_info;
     vfs_backend_t backend;
     void *fs_ctx;
     uint64_t mount_id;
@@ -1177,6 +1186,8 @@ static void file_release(vfs_file_t *f)
     spin_unlock_irqrestore(&g_vfs_alloc_lock, aflags);
     if (f->dir_base)
         kfree(f->dir_base);
+    if (f->path_info)
+        kfree(f->path_info);
 
     vfs_flock_release_file(f);
     int was_dirty = f->dirty;
@@ -1285,7 +1296,7 @@ void vfs_file_unref(vfs_file_t *f)
 
 int vfs_file_is_mmap_regular(const vfs_file_t *f)
 {
-    if (!f || f->is_dir)
+    if (!f || f->path_info || f->is_dir)
         return 0;
     switch (f->backend) {
     case VFS_BACKEND_EXT4:
@@ -1318,7 +1329,7 @@ int vfs_file_is_writable(const vfs_file_t *f)
 
 uint64_t vfs_file_size_bytes(vfs_file_t *f)
 {
-    if (!f || f->is_dir)
+    if (!f || f->path_info || f->is_dir)
         return 0;
     switch (f->backend) {
     case VFS_BACKEND_TMPFS:
@@ -1678,7 +1689,7 @@ int vfs_file_sync_range(vfs_file_t *f, uint64_t start_page, uint64_t end_page, i
     return rc;
 }
 
-static vfs_file_t *fd_lookup_ref(process_t *proc, int fd)
+static vfs_file_t *fd_lookup_any_ref(process_t *proc, int fd)
 {
     files_struct_t *fs = vfs_files_for_process(proc);
     vfs_file_t *f = NULL;
@@ -1691,6 +1702,17 @@ static vfs_file_t *fd_lookup_ref(process_t *proc, int fd)
     if (f)
         file_ref(f);
     spin_unlock_irqrestore(&fs->lock, flags);
+    return f;
+}
+
+/* Only descriptor management, metadata and *at lookup may use O_PATH. */
+static vfs_file_t *fd_lookup_ref(process_t *proc, int fd)
+{
+    vfs_file_t *f = fd_lookup_any_ref(proc, fd);
+    if (f && f->path_info) {
+        file_release(f);
+        return NULL;
+    }
     return f;
 }
 
@@ -2893,7 +2915,7 @@ static int open_ext4_file(const vfs_mount_t *m, vfs_file_t *f,
 }
 
 /* Backend opens take paths and can sleep. Let opens proceed in parallel,
- * but exclude directory moves/removals from lookup through publication.
+ * but exclude renames and removals from lookup through publication.
  * Never wait for the namespace while holding a file or descriptor lock. */
 static spinlock_t g_namespace_lock = SPINLOCK_INIT;
 static unsigned g_openers;
@@ -2968,7 +2990,7 @@ static int dir_prefix(const char *path, const char *prefix, int insensitive)
     return !path[n] || path[n] == '/';
 }
 
-/* A removed or overwritten directory must never follow a reused name. */
+/* A removed or overwritten object must never follow a reused name. */
 static void dir_bases_move(vfs_mount_t *m, const char *from, const char *to)
 {
     int insensitive = m->backend == VFS_BACKEND_FAT32 || m->backend == VFS_BACKEND_FAT32VOL;
@@ -3011,6 +3033,56 @@ static int vfs_install_fd(process_t *proc, vfs_file_t *f)
     return vfs_install_fd_flags(proc, f, 0);
 }
 
+static int backend_readlink(vfs_mount_t *m, const char *sub, char *buf, size_t cap)
+{
+    if (m->backend == VFS_BACKEND_TMPFS)
+        return tmpfs_readlink((tmpfs_fs_t *)m->fs_private, sub, buf, cap);
+    if (m->backend == VFS_BACKEND_EXT4)
+        return ext4fs_readlink((ext4fs_t *)m->fs_private, sub, buf, cap);
+    return -EINVAL;
+}
+
+static int open_path_file(vfs_mount_t *m, vfs_file_t *f, uint32_t type)
+{
+    size_t cap = type == VFS_TYPE_SYMLINK ? VFS_PATH_MAX : 0;
+    vfs_path_info_t *info = kmalloc(sizeof(*info) + cap);
+    if (!info)
+        return -ENOMEM;
+    f->path_info = info;
+    info->link_len = 0;
+    vfs_stat_t *st = &info->stat;
+    if (type == VFS_TYPE_SOCKET && unix_find_listener(f->abs_path)) {
+        k_memset(st, 0, sizeof(*st));
+        st->type = VFS_TYPE_SOCKET;
+        st->mode = VFS_MODE_READ | VFS_MODE_WRITE;
+        vfs_stat_finalize(st, m->mount_id, vfs_hash_str(f->abs_path));
+    } else {
+        int rc = backend_stat_mode(m, f->path, 0, st);
+        if (rc)
+            return rc;
+        if (st->type != type)
+            return -ENOENT;
+        if (m->backend == VFS_BACKEND_TMPFS) {
+            f->backend = VFS_BACKEND_TMPFS;
+            f->u.tmpfs.inode = tmpfs_lookup(m->fs_private, f->path, 0);
+            if (!f->u.tmpfs.inode || tmpfs_inode_ino(f->u.tmpfs.inode) != st->st_ino)
+                return -ENOENT;
+        }
+    }
+    if (cap) {
+        int n = backend_readlink(m, f->path, info->link, cap);
+        if (n < 0)
+            return n;
+        if ((size_t)n >= cap)
+            return -ENAMETOOLONG;
+        info->link_len = (size_t)n;
+    }
+    f->is_dir = type == VFS_TYPE_DIR;
+    f->inode_dev = st->st_dev;
+    f->inode_ino = st->st_ino;
+    return 0;
+}
+
 static int vfs_open_locked(const char *path, int flags, int mode, vfs_file_t *dir)
 {
     process_t *proc = vfs_current_process();
@@ -3019,6 +3091,9 @@ static int vfs_open_locked(const char *path, int flags, int mode, vfs_file_t *di
     char sub[VFS_PATH_MAX];
     int exists = 0;
     uint32_t leaf_type = VFS_TYPE_UNKNOWN;
+    int path_only = flags & VFS_O_PATH;
+    if (path_only)
+        flags &= VFS_O_PATH | VFS_O_DIRECTORY | VFS_O_NOFOLLOW | VFS_O_CLOEXEC;
     int exclusive = dir && (flags & VFS_O_CREAT) && (flags & VFS_O_EXCL);
     int follow_last = !exclusive && !(flags & VFS_O_NOFOLLOW);
     int fd;
@@ -3026,17 +3101,21 @@ static int vfs_open_locked(const char *path, int flags, int mode, vfs_file_t *di
     int rc;
 
     if (!path || !path[0])
-        return -EINVAL;
-    rc = vfs_resolve_from(proc, dir, path, follow_last, dir != NULL,
+        return path_only ? -ENOENT : -EINVAL;
+    rc = vfs_resolve_from(proc, dir, path, follow_last, dir || path_only,
                           abs, &m, sub, &exists, &leaf_type);
     if (rc != 0 || !m)
         return (rc < 0) ? rc : -ENOENT;
 
+    if (path_only && !exists) {
+        mount_unref(m);
+        return -ENOENT;
+    }
     if (exclusive && exists) {
         mount_unref(m);
         return -EEXIST;
     }
-    if ((flags & VFS_O_NOFOLLOW) && exists && leaf_type == VFS_TYPE_SYMLINK) {
+    if (!path_only && (flags & VFS_O_NOFOLLOW) && exists && leaf_type == VFS_TYPE_SYMLINK) {
         mount_unref(m);
         return -ELOOP;
     }
@@ -3057,7 +3136,7 @@ static int vfs_open_locked(const char *path, int flags, int mode, vfs_file_t *di
         return -ENOTDIR;
     }
 
-    if (dir && proc && proc->euid) {
+    if (!path_only && dir && proc && proc->euid) {
         if (exists) {
             vfs_stat_t st;
             rc = backend_stat_mode(m, sub, 0, &st);
@@ -3087,12 +3166,22 @@ static int vfs_open_locked(const char *path, int flags, int mode, vfs_file_t *di
         mount_unref(m);
         return -ENOMEM;
     }
-    f->flags = flags;
-    f->mode = flags_to_mode(flags);
+    f->flags = path_only ? flags & ~VFS_O_CLOEXEC : flags;
+    f->mode = path_only ? 0 : flags_to_mode(flags);
     f->mount_id = m->mount_id;
     mount_note_open_delta(m->mount_id, 1);
     kstrncpy(f->path, sub, VFS_PATH_MAX);
     kstrncpy(f->abs_path, abs, VFS_PATH_MAX);
+
+    if (path_only) {
+        rc = open_path_file(m, f, leaf_type);
+        if (rc) {
+            mount_unref(m);
+            file_release(f);
+            return rc;
+        }
+        goto publish;
+    }
 
     uint32_t um = vfs_current_umask(proc);
     uint32_t create_mode = ((uint32_t)mode & ~um) & 07777U;
@@ -3348,6 +3437,7 @@ static int vfs_open_locked(const char *path, int flags, int mode, vfs_file_t *di
         return -ENOENT;
     }
 
+publish:
     mount_unref(m);
 
     if ((flags & VFS_O_DIRECTORY) && !f->is_dir) {
@@ -3355,7 +3445,9 @@ static int vfs_open_locked(const char *path, int flags, int mode, vfs_file_t *di
         return -ENOTDIR;
     }
 
-    if (f->is_dir && (rc = dir_base_register(f)) != 0) {
+    /* A pinned tmpfs inode needs a live name only for relative lookup. */
+    if ((f->is_dir || (path_only && f->backend != VFS_BACKEND_TMPFS)) &&
+        (rc = dir_base_register(f)) != 0) {
         file_release(f);
         return rc;
     }
@@ -3395,6 +3487,7 @@ int vfs_open_flags_mode(const char *path, int flags, int mode)
 #define LINUX_OPEN_O_DIRECTORY 0x00010000UL
 #define LINUX_OPEN_O_NOFOLLOW 0x00020000UL
 #define LINUX_OPEN_O_CLOEXEC  0x00080000UL
+#define LINUX_OPEN_O_PATH     0x00200000UL
 #define LINUX_AT_FDCWD        (-100L)
 
 static int vfs_linux_open_flags(unsigned long linux_flags, int *vfs_flags)
@@ -3413,7 +3506,13 @@ static int vfs_linux_open_flags(unsigned long linux_flags, int *vfs_flags)
     unsigned long access_mode = linux_flags & LINUX_OPEN_O_ACCMODE;
     int flags = 0;
 
-    if (!vfs_flags || (linux_flags & ~supported) != 0)
+    if (!vfs_flags)
+        return -EINVAL;
+    if (linux_flags & LINUX_OPEN_O_PATH) {
+        flags = VFS_O_PATH;
+        goto path_flags;
+    }
+    if (linux_flags & ~supported)
         return -EINVAL;
 
     switch (access_mode) {
@@ -3435,6 +3534,7 @@ static int vfs_linux_open_flags(unsigned long linux_flags, int *vfs_flags)
     if (linux_flags & LINUX_OPEN_O_TRUNC) flags |= VFS_O_TRUNC;
     if (linux_flags & LINUX_OPEN_O_APPEND) flags |= VFS_O_APPEND;
     if (linux_flags & LINUX_OPEN_O_NONBLOCK) flags |= VFS_O_NONBLOCK;
+path_flags:
     if (linux_flags & LINUX_OPEN_O_DIRECTORY) flags |= VFS_O_DIRECTORY;
     if (linux_flags & LINUX_OPEN_O_NOFOLLOW) flags |= VFS_O_NOFOLLOW;
     if (linux_flags & LINUX_OPEN_O_CLOEXEC) flags |= VFS_O_CLOEXEC;
@@ -3453,7 +3553,7 @@ static int lookup_at_base(int dirfd, const char *path, vfs_file_t **base)
     if (path_is_abs(path) || dirfd == LINUX_AT_FDCWD)
         return 0;
 
-    vfs_file_t *dir = fd_lookup_ref(vfs_current_process(), dirfd);
+    vfs_file_t *dir = fd_lookup_any_ref(vfs_current_process(), dirfd);
     if (!dir)
         return -EBADF;
     if (!dir->is_dir) {
@@ -3501,7 +3601,7 @@ int vfs_create(const char *path)
     return vfs_open_flags_mode(path, VFS_O_WRONLY | VFS_O_CREAT | VFS_O_TRUNC, 0666);
 }
 
-int vfs_unlink(const char *path)
+static int vfs_unlink_locked(const char *path)
 {
     process_t *proc = vfs_current_process();
     vfs_mount_t *m = NULL;
@@ -3536,9 +3636,19 @@ int vfs_unlink(const char *path)
         mount_unref(m);
         return -EPERM;
     }
-    mount_unref(m);
-    if (rc == 0)
+    if (rc == 0) {
+        dir_bases_move(m, abs, NULL);
         dcache_invalidate_path(abs);
+    }
+    mount_unref(m);
+    return rc;
+}
+
+int vfs_unlink(const char *path)
+{
+    namespace_enter(1);
+    int rc = vfs_unlink_locked(path);
+    namespace_leave(1);
     return rc;
 }
 
@@ -3686,7 +3796,7 @@ static int vfs_rename_locked(const char *old_path, const char *new_path)
     else
         rc = -EPERM;
 
-    if (rc == 0 && t1 == VFS_TYPE_DIR && !kstreq(abs1, abs2))
+    if (rc == 0 && !kstreq(abs1, abs2))
         dir_bases_move(m1, abs1, abs2);
     mount_unref(m1);
     mount_unref(m2);
@@ -3755,15 +3865,20 @@ int vfs_readlinkat(int dirfd, const char *path, char *buf, size_t cap)
     if (!path || !buf || !cap)
         return -EINVAL;
     if (!path[0]) {
-        /* Only O_PATH | O_NOFOLLOW could supply a symlink description.
-         * Until O_PATH is supported, distinguish bad fds from non-links. */
         if (dirfd == LINUX_AT_FDCWD)
             return -ENOENT;
-        vfs_file_t *file = fd_lookup_ref(proc, dirfd);
+        vfs_file_t *file = fd_lookup_any_ref(proc, dirfd);
         if (!file)
             return -EBADF;
+        int result = -ENOENT;
+        vfs_path_info_t *info = file->path_info;
+        if (info && info->stat.type == VFS_TYPE_SYMLINK) {
+            size_t n = info->link_len < cap ? info->link_len : cap;
+            k_memcpy(buf, info->link, n);
+            result = (int)n;
+        }
         file_release(file);
-        return -ENOENT;
+        return result;
     }
 
     int rc = lookup_at_base(dirfd, path, &dir);
@@ -3778,12 +3893,8 @@ int vfs_readlinkat(int dirfd, const char *path, char *buf, size_t cap)
             rc = -ENOENT;
         else if (type != VFS_TYPE_SYMLINK)
             rc = -EINVAL;
-        else if (m->backend == VFS_BACKEND_TMPFS)
-            rc = tmpfs_readlink((tmpfs_fs_t *)m->fs_private, sub, buf, cap);
-        else if (m->backend == VFS_BACKEND_EXT4)
-            rc = ext4fs_readlink((ext4fs_t *)m->fs_private, sub, buf, cap);
         else
-            rc = -EINVAL;
+            rc = backend_readlink(m, sub, buf, cap);
         mount_unref(m);
     }
     namespace_leave(0);
@@ -4862,7 +4973,7 @@ size_t vfs_seek(int fd, size_t offset, int whence)
     size_t size = 0;
     size_t new_pos;
     if (!f)
-        return (size_t)-1;
+        return (size_t)-EBADF;
     if (f->backend == VFS_BACKEND_PIPE || f->backend == VFS_BACKEND_UNIXSOCK) {
         file_release(f);
         return (size_t)-ESPIPE;
@@ -4970,7 +5081,7 @@ size_t vfs_size(int fd)
 int vfs_dup(int oldfd)
 {
     process_t *proc = vfs_current_process();
-    vfs_file_t *f = fd_lookup_ref(proc, oldfd);
+    vfs_file_t *f = fd_lookup_any_ref(proc, oldfd);
     if (!f)
         return -EBADF;
     int newfd = vfs_install_fd(proc, f);
@@ -4987,7 +5098,7 @@ int vfs_dup2(int oldfd, int newfd)
     files_struct_t *fs = vfs_files_for_process(proc);
     if (!fd_valid(newfd))
         return -EBADF;
-    vfs_file_t *f = fd_lookup_ref(proc, oldfd);
+    vfs_file_t *f = fd_lookup_any_ref(proc, oldfd);
     if (!f)
         return -EBADF;
     if (oldfd == newfd) {
@@ -5306,10 +5417,15 @@ int vfs_socket_accept(int fd)
 int vfs_fcntl(int fd, int cmd, int arg)
 {
     process_t *proc = vfs_current_process();
-    vfs_file_t *f = fd_lookup_ref(proc, fd);
+    vfs_file_t *f = fd_lookup_any_ref(proc, fd);
     int rc = -EINVAL;
     if (!f)
         return -EBADF;
+    if (f->path_info && cmd != VFS_F_GETFL && cmd != VFS_F_GETFD &&
+        cmd != VFS_F_SETFD && cmd != VFS_F_DUPFD && cmd != VFS_F_DUPFD_CLOEXEC) {
+        file_release(f);
+        return -EBADF;
+    }
     if (cmd == VFS_F_GETFD) {
         files_struct_t *fs = vfs_files_for_process(proc);
         unsigned long fd_flags = spin_lock_irqsave(&fs->lock);
@@ -6783,10 +6899,40 @@ int vfs_lstat(const char *path, vfs_stat_t *out)
     return vfs_stat_common(NULL, path, 0, out);
 }
 
+/* Path-based backends can refresh metadata only while the registered
+ * name still denotes the original object. Never stat a replacement. */
+static int path_file_stat(vfs_file_t *f, vfs_stat_t *out)
+{
+    *out = f->path_info->stat;
+    if (out->type == VFS_TYPE_SOCKET)
+        return 0;
+
+    namespace_enter(0);
+    vfs_dir_base_t *base = f->dir_base;
+    int rc = 0;
+    if (base->error == -ENOENT) {
+        out->st_nlink = 0;
+    } else if (!base->error) {
+        vfs_mount_t *m = mount_lookup_ref(base->path);
+        char sub[VFS_PATH_MAX];
+        if (m && m->mount_id == base->mount_id &&
+            mount_subpath(m, base->path, sub, sizeof(sub)) == 0) {
+            vfs_stat_t current;
+            rc = backend_stat_mode(m, sub, 0, &current);
+            if (!rc && current.st_ino == f->inode_ino && current.type == out->type)
+                *out = current;
+        }
+        if (m)
+            mount_unref(m);
+    }
+    namespace_leave(0);
+    return rc;
+}
+
 int vfs_fstat(int fd, vfs_stat_t *out)
 {
     process_t *proc = vfs_current_process();
-    vfs_file_t *f = fd_lookup_ref(proc, fd);
+    vfs_file_t *f = fd_lookup_any_ref(proc, fd);
     if (!f || !out) {
         if (f) file_release(f);
         return -EBADF;
@@ -6800,6 +6946,11 @@ int vfs_fstat(int fd, vfs_stat_t *out)
         vfs_stat_finalize(out, f->inode_dev, f->inode_ino);
         file_release(f);
         return 0;
+    }
+    if (f->path_info) {
+        int rc = path_file_stat(f, out);
+        file_release(f);
+        return rc;
     }
     if (f->backend == VFS_BACKEND_EXT4 && f->fs_ctx) {
         if (ext4fs_fstat((ext4fs_t *)f->fs_ctx, f->u.ext4.handle, f->path, out) == 0) {

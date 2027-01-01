@@ -42,6 +42,7 @@
 #define VFS_O_NOFOLLOW  0x0080
 #define VFS_O_DIRECTORY 0x0100
 #define VFS_O_CLOEXEC   0x0200
+#define VFS_O_PATH      0x200000
 
 #define VFS_F_DUPFD         0
 #define VFS_F_GETFL         1
