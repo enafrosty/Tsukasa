@@ -113,6 +113,16 @@ typedef struct vfs_stat {
     int64_t  st_ctime;
 } vfs_stat_t;
 
+/* Whole seconds, with omission kept separate from every representable value. */
+typedef struct vfs_times {
+    int64_t atime, mtime, ctime;
+    int omit_atime, omit_mtime, both_now;
+    uint32_t uid, gid;
+} vfs_times_t;
+
+int vfs_utimens_check(const vfs_times_t *times, uint32_t owner, uint32_t group, uint32_t mode);
+int vfs_utimensat(int dirfd, const char *path, int follow_last, vfs_times_t *times);
+
 typedef struct vfs_mount_info {
     char path[VFS_PATH_MAX];
     char fs_name[16];

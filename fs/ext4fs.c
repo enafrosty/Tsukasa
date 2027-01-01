@@ -28,6 +28,7 @@
 #include <ext4_inode.h>
 #include <ext4_super.h>
 #include <ext4_fs.h>
+#include <ext4_journal.h>
 
 #define EXT4FS_MAX_MOUNTS 8
 #define EXT4FS_OBJ_ID_BASE 0x4558543400000000ULL
@@ -318,6 +319,24 @@ static int ext4fs_is_dir_empty_locked(const char *full_path)
     return empty ? 1 : 0;
 }
 
+/* Extra words exist independently. Never interpret inline xattrs as time
+ * fields, even on a filesystem with large inode records. */
+static size_t ext4fs_inode_bytes(struct ext4_sblock *sb, struct ext4_inode *inode)
+{
+    size_t used = EXT4_GOOD_OLD_INODE_SIZE + ext4_inode_get_extra_isize(sb, inode);
+    size_t limit = ext4_get16(sb, inode_size);
+    return used < limit ? used : limit;
+}
+
+#define EXT4FS_HAS_WORD(bytes, field) \
+    ((bytes) >= offsetof(struct ext4_inode, field) + sizeof(uint32_t))
+
+static int64_t ext4fs_seconds(uint32_t low, uint32_t extra)
+{
+    /* Linux adds two epoch bits to a sign-extended 32-bit seconds field. */
+    return (int64_t)(int32_t)low + ((int64_t)(extra & 3U) << 32);
+}
+
 static int ext4fs_fill_stat_from_path_locked(ext4fs_t *fs, const char *full_path, vfs_stat_t *out)
 {
     struct ext4_sblock *sb = NULL;
@@ -349,9 +368,13 @@ static int ext4fs_fill_stat_from_path_locked(ext4fs_t *fs, const char *full_path
     out->st_nlink = ext4_inode_get_links_cnt(&inode);
     out->st_uid = ext4_inode_get_uid(&inode);
     out->st_gid = ext4_inode_get_gid(&inode);
-    out->st_atime = (int64_t)ext4_inode_get_access_time(&inode);
-    out->st_mtime = (int64_t)ext4_inode_get_modif_time(&inode);
-    out->st_ctime = (int64_t)ext4_inode_get_change_inode_time(&inode);
+    size_t bytes = ext4fs_inode_bytes(sb, &inode);
+    out->st_atime = ext4fs_seconds(ext4_inode_get_access_time(&inode),
+        EXT4FS_HAS_WORD(bytes, atime_extra) ? ext4_get32(&inode, atime_extra) : 0);
+    out->st_mtime = ext4fs_seconds(ext4_inode_get_modif_time(&inode),
+        EXT4FS_HAS_WORD(bytes, mtime_extra) ? ext4_get32(&inode, mtime_extra) : 0);
+    out->st_ctime = ext4fs_seconds(ext4_inode_get_change_inode_time(&inode),
+        EXT4FS_HAS_WORD(bytes, ctime_extra) ? ext4_get32(&inode, ctime_extra) : 0);
     return 0;
 }
 
@@ -1172,6 +1195,124 @@ int ext4fs_ftruncate(ext4fs_t *fs, void *handle, size_t length)
     } else if ((uint64_t)length > (uint64_t)cur) {
         rc = ext4fs_zero_extend_locked(fs, ef, (uint64_t)length);
     }
+    fs_mutex_unlock(&fs->lock);
+    return rc;
+}
+
+static int ext4fs_time_fits(int64_t sec, int extended)
+{
+    int64_t max = INT32_MAX + (extended ? (3LL << 32) : 0);
+    return sec >= INT32_MIN && sec <= max;
+}
+
+static uint32_t ext4fs_epoch(int64_t sec)
+{
+    /* Whole-second VFS precision. Clear the old fractional part on change. */
+    return (uint32_t)((sec - (int32_t)sec) >> 32);
+}
+
+/* The three public lwext4 setters each start a separate transaction and
+ * leave stale epoch bits behind. Update one inode with one checksum instead. */
+static int ext4fs_write_times_locked(struct ext4_fs *disk, uint32_t ino,
+                                     const vfs_times_t *times, size_t bytes)
+{
+    struct ext4_inode_ref ref;
+    int r = ext4_fs_get_inode_ref(disk, ino, &ref);
+    if (r != EOK)
+        return lwext4_to_vfs_err(r);
+
+    struct jbd_journal *journal = disk->jbd_journal;
+    if (journal) {
+        disk->curr_trans = jbd_journal_new_trans(journal);
+        if (!disk->curr_trans) {
+            ext4_fs_put_inode_ref(&ref);
+            return -ENOMEM;
+        }
+        /* Reserve the journal buffer before changing the cached inode.
+         * put_inode_ref does not propagate buffer allocation errors. */
+        r = jbd_trans_set_block_dirty(disk->curr_trans, &ref.block);
+        if (r != EOK) {
+            ext4_fs_put_inode_ref(&ref);
+            jbd_journal_free_trans(journal, disk->curr_trans, true);
+            disk->curr_trans = NULL;
+            return lwext4_to_vfs_err(r);
+        }
+    }
+
+    if (!times->omit_atime) {
+        ext4_inode_set_access_time(ref.inode, (uint32_t)times->atime);
+        if (EXT4FS_HAS_WORD(bytes, atime_extra))
+            ext4_set32(ref.inode, atime_extra, ext4fs_epoch(times->atime));
+    }
+    if (!times->omit_mtime) {
+        ext4_inode_set_modif_time(ref.inode, (uint32_t)times->mtime);
+        if (EXT4FS_HAS_WORD(bytes, mtime_extra))
+            ext4_set32(ref.inode, mtime_extra, ext4fs_epoch(times->mtime));
+    }
+    ext4_inode_set_change_inode_time(ref.inode, (uint32_t)times->ctime);
+    if (EXT4FS_HAS_WORD(bytes, ctime_extra))
+        ext4_set32(ref.inode, ctime_extra, ext4fs_epoch(times->ctime));
+
+    ref.dirty = true;
+    r = ext4_fs_put_inode_ref(&ref);
+    if (journal) {
+        if (r == EOK)
+            r = jbd_journal_commit_trans(journal, disk->curr_trans);
+        else
+            jbd_journal_free_trans(journal, disk->curr_trans, true);
+        disk->curr_trans = NULL;
+    }
+    return lwext4_to_vfs_err(r);
+}
+
+int ext4fs_utimens(ext4fs_t *fs, const char *subpath, uint64_t expected_ino,
+                   const vfs_times_t *times)
+{
+    if (!fs || !subpath || !times)
+        return -EINVAL;
+    char full[VFS_PATH_MAX + 32];
+    int rc = ext4fs_make_path(fs, subpath, full, sizeof(full));
+    if (rc != 0)
+        return rc;
+
+    fs_mutex_lock(&fs->lock);
+    struct ext4_fs *disk = fs->bdev.fs;
+    if (!fs->used || !disk) {
+        rc = -ENODEV;
+        goto out;
+    }
+    if (fs->read_only || disk->read_only) {
+        rc = -EROFS;
+        goto out;
+    }
+    struct ext4_inode inode;
+    uint32_t ino;
+    rc = lwext4_to_vfs_err(ext4_raw_inode_fill(full, &ino, &inode));
+    if (rc != 0)
+        goto out;
+    if (expected_ino && expected_ino != ino) {
+        rc = -ENOENT;
+        goto out;
+    }
+    if (ext4_inode_has_flag(&inode, EXT4_INODE_FLAG_IMMUTABLE) ||
+        (!times->both_now && ext4_inode_has_flag(&inode, EXT4_INODE_FLAG_APPEND))) {
+        rc = -EPERM;
+        goto out;
+    }
+    rc = vfs_utimens_check(times, ext4_inode_get_uid(&inode), ext4_inode_get_gid(&inode),
+                           ext4_inode_get_mode(&disk->sb, &inode));
+    if (rc != 0)
+        goto out;
+
+    size_t bytes = ext4fs_inode_bytes(&disk->sb, &inode);
+    if ((!times->omit_atime && !ext4fs_time_fits(times->atime, EXT4FS_HAS_WORD(bytes, atime_extra))) ||
+        (!times->omit_mtime && !ext4fs_time_fits(times->mtime, EXT4FS_HAS_WORD(bytes, mtime_extra))) ||
+        !ext4fs_time_fits(times->ctime, EXT4FS_HAS_WORD(bytes, ctime_extra))) {
+        rc = -EOVERFLOW;
+        goto out;
+    }
+    rc = ext4fs_write_times_locked(disk, ino, times, bytes);
+out:
     fs_mutex_unlock(&fs->lock);
     return rc;
 }

@@ -32,7 +32,9 @@
 #define O_CLOEXEC   0x0200
 #define O_PATH      0x200000
 
-#define AT_FDCWD    (-100)
+#define AT_FDCWD             (-100)
+#define AT_SYMLINK_NOFOLLOW  0x100
+#define AT_EMPTY_PATH        0x1000
 
 #define F_DUPFD         0
 #define F_GETFL         1

@@ -18,6 +18,10 @@
 #define _TSUKASA_SYS_STAT_H
 
 #include <sys/types.h>
+#include <time.h>
+
+#define UTIME_NOW  ((1L << 30) - 1)
+#define UTIME_OMIT ((1L << 30) - 2)
 
 #define S_IFMT   0170000
 #define S_IFSOCK 0140000
@@ -95,6 +99,8 @@ struct tsukasa_stat {
 int stat(const char *pathname, struct stat *statbuf);
 int fstat(int fd, struct stat *statbuf);
 int lstat(const char *pathname, struct stat *statbuf);
+int utimensat(int dirfd, const char *path, const struct timespec times[2], int flags);
+int futimens(int fd, const struct timespec times[2]);
 int chmod(const char *pathname, mode_t mode);
 int fchmod(int fd, mode_t mode);
 mode_t umask(mode_t mask);

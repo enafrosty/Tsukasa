@@ -35,9 +35,9 @@ struct tmpfs_inode {
     uint32_t         mode;
     uint32_t         uid;
     uint32_t         gid;
-    uint64_t         atime;
-    uint64_t         mtime;
-    uint64_t         ctime;
+    int64_t          atime;
+    int64_t          mtime;
+    int64_t          ctime;
     uint32_t         nlink;
     uint32_t         refcount;
     spinlock_t       io_lock;
@@ -1256,6 +1256,21 @@ void tmpfs_set_attrs(tmpfs_inode_t *ino, uint32_t mode, uint32_t uid,
     ino->gid = gid;
     if (mtime != 0)
         ino->mtime = mtime;
+}
+
+int tmpfs_utimens_inode(tmpfs_inode_t *ino, const vfs_times_t *times)
+{
+    unsigned long flags = spin_lock_irqsave(&ino->io_lock);
+    int rc = vfs_utimens_check(times, ino->uid, ino->gid, ino->mode);
+    if (!rc) {
+        if (!times->omit_atime)
+            ino->atime = times->atime;
+        if (!times->omit_mtime)
+            ino->mtime = times->mtime;
+        ino->ctime = times->ctime;
+    }
+    spin_unlock_irqrestore(&ino->io_lock, flags);
+    return rc;
 }
 
 int tmpfs_chmod_inode(tmpfs_inode_t *ino, uint32_t mode)

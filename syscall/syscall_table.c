@@ -290,9 +290,6 @@ _Static_assert(offsetof(linux_x86_64_stat_t, unused) == 120, "Linux stat unused 
 #define TSK_AT_FDCWD             (-100L)
 #define TSK_AT_SYMLINK_NOFOLLOW  0x100L
 #define TSK_AT_EMPTY_PATH        0x1000L
-#ifndef EOPNOTSUPP
-#define EOPNOTSUPP 95
-#endif
 
 static long copy_linux_stat_to_user(long st_ptr, const vfs_stat_t *kst)
 {
@@ -317,6 +314,59 @@ static long copy_linux_stat_to_user(long st_ptr, const vfs_stat_t *kst)
     for (size_t i = 0; i < sizeof(out); i++)
         dst[i] = src[i];
     return 0;
+}
+
+#define TSK_UTIME_NOW  ((1L << 30) - 1)
+#define TSK_UTIME_OMIT ((1L << 30) - 2)
+
+static long sys_utimensat(long dirfd, long path, long times, long flags, long a5, long a6)
+{
+    (void)a5;
+    (void)a6;
+    struct tsk_timespec ts[2] = {{0, TSK_UTIME_NOW}, {0, TSK_UTIME_NOW}};
+    if (times) {
+        if (!user_ok(times, sizeof(ts), 0))
+            return -EFAULT;
+        k_memcpy(ts, (const void *)(uintptr_t)times, sizeof(ts));
+        for (int i = 0; i < 2; i++) {
+            int64_t ns = ts[i].tv_nsec;
+            if (ns != TSK_UTIME_NOW && ns != TSK_UTIME_OMIT &&
+                (ns < 0 || ns >= 1000000000))
+                return -EINVAL;
+        }
+        /* Linux short-circuits before any pathname or descriptor lookup. */
+        if (ts[0].tv_nsec == TSK_UTIME_OMIT && ts[1].tv_nsec == TSK_UTIME_OMIT)
+            return 0;
+    }
+
+    int fd = (int)(uint32_t)dirfd;
+    char name[VFS_PATH_MAX];
+    if (flags & ~(TSK_AT_SYMLINK_NOFOLLOW | TSK_AT_EMPTY_PATH))
+        return -EINVAL;
+    if (path) {
+        int rc = user_str_copy(path, name, sizeof(name));
+        if (rc)
+            return rc;
+        if (!name[0] && !(flags & TSK_AT_EMPTY_PATH))
+            return -ENOENT;
+    } else if (fd == TSK_AT_FDCWD) {
+        return -EFAULT;
+    } else if (flags) {
+        return -EINVAL;
+    }
+
+    /* Valid fractions round down to the VFS second. Never multiply an
+     * arbitrary user-supplied second count into a narrower ns range. */
+    int64_t now = time_realtime_ns() / 1000000000LL;
+    vfs_times_t update = {
+        .atime = ts[0].tv_nsec == TSK_UTIME_NOW ? now : ts[0].tv_sec,
+        .mtime = ts[1].tv_nsec == TSK_UTIME_NOW ? now : ts[1].tv_sec,
+        .ctime = now,
+        .omit_atime = ts[0].tv_nsec == TSK_UTIME_OMIT,
+        .omit_mtime = ts[1].tv_nsec == TSK_UTIME_OMIT,
+        .both_now = ts[0].tv_nsec == TSK_UTIME_NOW && ts[1].tv_nsec == TSK_UTIME_NOW,
+    };
+    return vfs_utimensat(fd, path ? name : NULL, !(flags & TSK_AT_SYMLINK_NOFOLLOW), &update);
 }
 
 static long sys_newfstatat(long dirfd, long path, long st, long flags,
@@ -1668,6 +1718,7 @@ static const syscall_fn_t syscall_table[SYSCALL_TABLE_SIZE] = {
     [257] = sys_openat,
     [262] = sys_newfstatat,
     [267] = sys_readlinkat,
+    [280] = sys_utimensat,
     [283] = sys_timerfd_create,
     [286] = sys_timerfd_settime,
     [287] = sys_timerfd_gettime,

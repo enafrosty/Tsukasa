@@ -57,6 +57,8 @@
 #define ENOTEMPTY   39   // Directory not empty
 #define ELOOP       40   // Too many levels of symbolic links
 
+#define EOVERFLOW    75
+#define EOPNOTSUPP   95
 #define EAFNOSUPPORT 97  // Address family not supported
 #define EADDRINUSE   98  // Address already in use
 #define ETIMEDOUT   110  // Connection timed out

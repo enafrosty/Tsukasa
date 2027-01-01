@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -188,6 +189,78 @@ static int check_o_path(void)
     return ok && hosted_readlinkat(copy, "", buf, sizeof(buf)) == -1 && errno == EBADF;
 }
 
+/* Use the available non-at syscalls for fixture setup and cleanup. The
+ * timestamp calls go through mlibc's public POSIX interfaces. */
+static int check_utimensat(void)
+{
+    const char *base = "/tmp/host-time";
+    const char *moved = "/tmp/host-moved";
+    const struct timespec times[2] = {{-17, 999999999}, {5000000000LL, 123}};
+    const struct timespec link_times[2] = {{21, 0}, {22, 0}};
+    const struct timespec invalid[2] = {{42, 0}, {43, 1000000000}};
+    struct timespec before, after;
+    struct stat st;
+    if (syscall(SYS_mkdir, base, 0700) != 0)
+        return 0;
+    int dir = open(base, O_PATH | O_DIRECTORY);
+    int fd = openat(dir, "file", O_CREAT | O_EXCL | O_RDONLY, 0400);
+    int ok = dir >= 0 && fd >= 0 &&
+             syscall(SYS_rename, base, moved) == 0 &&
+             syscall(SYS_symlink, "file", "/tmp/host-moved/link") == 0 &&
+             utimensat(dir, "link", times, 0) == 0 &&
+             utimensat(dir, "link", link_times, AT_SYMLINK_NOFOLLOW) == 0 &&
+             fstatat(dir, "link", &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+             S_ISLNK(st.st_mode) && st.st_atim.tv_sec == 21 && st.st_mtim.tv_sec == 22 &&
+             utimensat(dir, "file", invalid, 0) == -1 && errno == EINVAL &&
+             utimensat(dir, "file", times, 0x40000000) == -1 && errno == EINVAL &&
+             utimensat(dir, "file", (const struct timespec *)-1, 0) == -1 && errno == EFAULT &&
+             utimensat(dir, (const char *)-1, times, 0) == -1 && errno == EFAULT &&
+             fstat(fd, &st) == 0 && st.st_atim.tv_sec == -17 && st.st_atim.tv_nsec == 0 &&
+             st.st_mtim.tv_sec == 5000000000LL && st.st_mtim.tv_nsec == 0 &&
+             clock_gettime(CLOCK_REALTIME, &before) == 0 &&
+             utimensat(AT_FDCWD, "/tmp/host-moved/file", NULL, 0) == 0 &&
+             clock_gettime(CLOCK_REALTIME, &after) == 0 &&
+             fstat(fd, &st) == 0 && st.st_atim.tv_sec == st.st_mtim.tv_sec &&
+             st.st_mtim.tv_sec >= before.tv_sec && st.st_mtim.tv_sec <= after.tv_sec;
+    if (fd >= 0 && close(fd) != 0)
+        ok = 0;
+    if (dir >= 0 && close(dir) != 0)
+        ok = 0;
+    return syscall(SYS_unlink, "/tmp/host-moved/link") == 0 &&
+           syscall(SYS_unlink, "/tmp/host-moved/file") == 0 &&
+           syscall(SYS_rmdir, moved) == 0 && ok;
+}
+
+static int check_futimens(void)
+{
+    const char *file = "/tmp/host-futimens";
+    const struct timespec times[2] = {{71, 0}, {72, 0}};
+    const struct timespec mixed[2] = {{-1, UTIME_OMIT}, {-2, UTIME_NOW}};
+    struct timespec before, after;
+    struct stat st;
+    int fd = open(file, O_CREAT | O_EXCL | O_RDONLY, 0400);
+    if (fd < 0)
+        return 0;
+    int path = open(file, O_PATH);
+    int copy = dup(fd);
+    int ok = close(fd) == 0 && copy >= 0 && path >= 0 &&
+             syscall(SYS_fchown, copy, 42, 43) == 0 &&
+             futimens(path, times) == -1 && errno == EBADF &&
+             utimensat(path, "", times, AT_EMPTY_PATH) == 0 &&
+             fstat(copy, &st) == 0 && st.st_atim.tv_sec == 71 && st.st_mtim.tv_sec == 72 &&
+             st.st_uid == 42 && st.st_gid == 43 && (st.st_mode & 0777) == 0400 &&
+             syscall(SYS_unlink, file) == 0 &&
+             clock_gettime(CLOCK_REALTIME, &before) == 0 &&
+             futimens(copy, mixed) == 0 && clock_gettime(CLOCK_REALTIME, &after) == 0 &&
+             fstat(copy, &st) == 0 && st.st_atim.tv_sec == 71 &&
+             st.st_mtim.tv_sec >= before.tv_sec && st.st_mtim.tv_sec <= after.tv_sec;
+    if (path >= 0 && close(path) != 0)
+        ok = 0;
+    if (copy >= 0 && close(copy) != 0)
+        ok = 0;
+    return ok && futimens(copy, times) == -1 && errno == EBADF;
+}
+
 static int check_path(void)
 {
     char *path = realpath("/bin/../bin", NULL);
@@ -223,6 +296,8 @@ int main(void)
                       memcmp(buf, "tsh!", 4) == 0);
     check("readlinkat", check_readlinkat());
     check("o_path", check_o_path());
+    check("utimensat", check_utimensat());
+    check("futimens", check_futimens());
     check("termios", tcgetattr(0, &tty) == 0 && tcsetattr(0, TCSANOW, &tty) == 0);
     check("pthread_tls", check_threads());
     return failures != 0;

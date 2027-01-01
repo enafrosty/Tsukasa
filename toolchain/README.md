@@ -90,4 +90,30 @@ make hosted-check HOSTED_PREFIX="$runtime/x86_64-tsukasa"
 
 The default ISO still uses tsukasa-libc. The hosted tests exercise a subset of the Linux ABI. `openat`, `newfstatat` and `readlinkat` resolve relative names from live directory descriptors on tmpfs and ext4.
 
-The mlibc 6.3.1 Linux backend implements `readlink` using `SYS_readlinkat` with `AT_FDCWD`. Its separate `readlinkat` wrapper returns `ENOSYS`, so the hosted test uses `syscall(SYS_readlinkat, dirfd, path, buf, size)`. An empty path returns `EBADF` for an invalid descriptor and `ENOENT` for ordinary files, directories and `AT_FDCWD`. Reading a symlink descriptor this way requires `O_PATH | O_NOFOLLOW`. Tsukasa does not support `O_PATH` yet.
+The mlibc 6.3.1 Linux backend implements `readlink` using `SYS_readlinkat` with `AT_FDCWD`. Its separate `readlinkat` wrapper returns `ENOSYS`, so the hosted test uses `syscall(SYS_readlinkat, dirfd, path, buf, size)`. An empty path returns `EBADF` for an invalid descriptor and `ENOENT` for ordinary files, directories and `AT_FDCWD`. Reading a symlink descriptor this way requires `O_PATH | O_NOFOLLOW`.
+
+### File timestamps
+
+Native libc and hosted mlibc use x86_64 syscall 280 for `utimensat` and
+`futimens`. Relative names use the same directory lookup as `openat`.
+`AT_SYMLINK_NOFOLLOW` updates the link itself. For an `O_PATH` descriptor
+use an empty name and `AT_EMPTY_PATH`. Plain `futimens` requires a regular
+open description. A pinned tmpfs inode remains usable after unlink. The
+ext4 adapter follows renames and returns `ENOENT` for a detached name to
+avoid updating a replacement.
+
+The VFS reports whole seconds. Valid fractional times round down. A null
+times array or two `UTIME_NOW` entries select the current realtime clock.
+The owner, root or a caller with write permission may request this.
+Other updates require the owner or root. `UTIME_OMIT` preserves the
+corresponding field. Omitting both skips lookup and leaves ctime alone.
+
+* tmpfs stores signed 64-bit seconds.
+* ext4 stores signed 32-bit seconds plus two epoch bits where the inode
+  provides the corresponding extra word. The range starts at −2147483648
+  and ends at 2147483647 or 15032385535. An unrepresentable update returns
+  `EOVERFLOW` before changing any field. Updated fractional bits are cleared.
+* FAT32 records a date for access and two-second increments for writes,
+  with calendar years 1980 through 2107. The adapter lacks a matching
+  timestamp conversion and stat interface. Writable unsupported backends
+  return `EOPNOTSUPP`. Read-only mounts return `EROFS`.

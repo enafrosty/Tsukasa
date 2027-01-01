@@ -1435,6 +1435,51 @@ static int check_ext4_path_only(void)
            sys_rename(moved, sub) == 0;
 }
 
+/* Two Linux x86_64 timespecs, each a signed seconds/nanoseconds pair. */
+static long sys_utimensat(int dirfd, const char *path, const int64_t times[4], long flags)
+{
+    register long r10 __asm__("r10") = flags;
+    long ret;
+    __asm__ volatile ("syscall"
+                      : "=a"(ret)
+                      : "a"(280L), "D"((long)dirfd), "S"(path), "d"(times), "r"(r10)
+                      : "rcx", "r11", "memory");
+    return ret;
+}
+
+static int check_ext4_utimensat(const char *dev)
+{
+    enum { CWD = -100, NOFOLLOW = 0x100, OMIT = 0x3ffffffe };
+    const char *link = "/mnt/e4/link_hello";
+    const int64_t original[4] = {-1, 999999999, 123, 0};
+    const int64_t partial[4] = {INT64_MAX, OMIT, 1700000000, 456};
+    const int64_t overflow[4] = {111, 0, INT64_MAX, 0};
+    struct test_linux_stat st;
+    int dir = open("/mnt/e4", TSK_O_RDONLY);
+    if (dir < 0)
+        return 0;
+    int fd = sys_openat(dir, "a/b/c/hello.txt", 0);
+    int ok = fd >= 0 && sys_utimensat(dir, "link_hello", original, 0) == 0 &&
+             sys_rename("/mnt/e4/a/b/c", "/mnt/e4/a/b/renamed") == 0 &&
+             sys_utimensat(fd, NULL, partial, 0) == 0 &&
+             sys_newfstatat(fd, "", &st, 0x1000) == 0 && /* AT_EMPTY_PATH */
+             st.times[0] == -1 && st.times[2] == 1700000000 &&
+             sys_rename("/mnt/e4/a/b/renamed", "/mnt/e4/a/b/c") == 0 &&
+             sys_utimensat(dir, "link_hello", original, NOFOLLOW) == 0 &&
+             sys_utimensat(dir, "link_hello", overflow, 0) == -75; /* EOVERFLOW */
+    if (fd >= 0)
+        close(fd);
+    close(dir);
+    /* An overflowing mtime must not commit the accompanying atime. */
+    return ok && sys_umount2("/mnt/e4", 0) == 0 && sys_mount(dev, "/mnt/e4", "ext4", 0) == 0 &&
+           sys_newfstatat(CWD, link, &st, 0) == 0 &&
+           st.times[0] == -1 && st.times[1] == 0 && st.times[2] == 1700000000 &&
+           st.times[3] == 0 && st.times[4] > 0 &&
+           sys_newfstatat(CWD, link, &st, NOFOLLOW) == 0 &&
+           st.times[0] == -1 && st.times[1] == 0 && st.times[2] == 123 &&
+           st.times[3] == 0 && st.times[4] > 0;
+}
+
 static void test_ext4_fat32_images(void)
 {
     struct test_vfs_stat st;
@@ -1802,6 +1847,18 @@ static void test_ext4_fat32_images(void)
         dprintf(1, "[TEST] ext4_fat32_images FAIL: fat32 unlink/rmdir\n");
         goto umount_fail;
     }
+
+    if (!check_ext4_utimensat(ext4_dev)) {
+        dprintf(1, "[TEST] utimensat_ext4 FAIL: update or remount mismatch\n");
+        goto umount_fail;
+    }
+    dprintf(1, "[TEST] utimensat_ext4 PASS\n");
+
+    if (sys_utimensat(-100, "/mnt/fat/BIGFILE.BIN", NULL, 0) != -95) { /* EOPNOTSUPP */
+        dprintf(1, "[TEST] utimensat_fat32 FAIL: expected EOPNOTSUPP\n");
+        goto umount_fail;
+    }
+    dprintf(1, "[TEST] utimensat_fat32 PASS\n");
 
     if (sys_umount2("/mnt/e4", 0) != 0 || sys_umount2("/mnt/fat", 0) != 0) {
         dprintf(1, "[TEST] ext4_fat32_images FAIL: umount2 failed\n");
