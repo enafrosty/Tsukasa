@@ -4,6 +4,23 @@ All notable changes to Project Tsukasa are documented in this file.
 
 ## [Unreleased]
 
+### Since the December 31, 2026 nightly
+
+- Resolve relative `openat` and `newfstatat` paths using live directory descriptors, including after a directory rename or descriptor duplication.
+- Prevent missed Unix socket accept wakeups and bound writes to peer address buffers.
+- Exercise ext4 and FAT32 together on separate disposable images.
+- Build an external mlibc sysroot and run hosted C, C++, shared-library and thread tests. Add file operations used by the loader and initial `readlinkat` support.
+- Expose kernel identity through `uname`, sort large directory listings across batches and include `basename` and `dirname` in the live image.
+
+## [December 31, 2026 nightly](https://github.com/enafrosty/Tsukasa/releases/tag/nightly-2026-12-31)
+
+Experimental x86_64 preview from [3744f21](https://github.com/enafrosty/Tsukasa/commit/3744f21). Development leading up to this snapshot included the following work.
+
+- Added demand-paged file mappings, copy-on-write fork, execve, PIE and interpreter loading, signal return, SIGCHLD, blocking pipes, PTYs, job control and virtual terminals.
+- Introduced per-CPU scheduling, clone threads, physical futex keys, timer descriptors, HPET/TSC timing and XSAVE support on capable CPUs.
+- Added the compiler bootstrap, interactive shell improvements, permission tools, safer cross-device moves and directory enumeration across multiple reads.
+- Improved window configuration timing, process lookup during migration, terminal logging, child wait diagnostics and guest exit-status checks. Added endurance, desktop transfer and service restart tests.
+
 ### Documentation & Repository
 * Refreshed `README.md`, `BOOT_QEMU.md`, `docs/THIRD_PARTY.md`, `setup_fedora.sh`, and `setup_wsl.sh` to reflect the current `x86_64` system, storage/VFS/ext4/installer stack, and automated test suite.
 * Added `ROADMAP.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, `docs/ARCHITECTURE.md`, `.editorconfig`, and GitHub issue/PR templates.

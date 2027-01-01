@@ -17,4 +17,4 @@ Upstream code committed directly into this repository. When updating an entry, r
 
 - **TinyCC:** Upstream `.github/` workflows were removed when vendoring; its `.gitignore` is retained so local build artifacts stay untracked.
 - **Limine:** Bootloader binaries (`v8.x-binary`) are fetched on demand into `.limine/` (ignored by git) during `make limine-artifacts` / `make iso-x86_64`, rather than committed to source.
-- **Process Lifecycle & Supervisor (`vanilla/supervisor/`):** Services are currently managed via `spawn_ex` and liveness checks. Once copy-on-write `fork()`, `execve()`, and `SIGCHLD` land, the supervisor will transition to standard `fork`/`exec` with `SIGCHLD` + `waitpid()`.
+- **Hosted runtime:** The optional [toolchain build](../toolchain/README.md) uses externally supplied LLVM and mlibc sources. The normal ISO uses the in-tree native C library. The bootstrap sysroot is for link checks only.

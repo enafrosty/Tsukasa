@@ -1,99 +1,56 @@
-# Project Tsukasa Architecture Overview
+# How Tsukasa runs a desktop
 
-Project Tsukasa is a monolithic `x86_64` kernel paired with a modular userspace runtime, UNIX utility suite, and a decoupled client-server graphical desktop environment (**Project Vanilla**).
+Tsukasa is a monolithic x86_64 kernel with a user-space display server. The [root Makefile](../Makefile) builds the kernel, native programs and initial filesystem. The [hosted runtime](../toolchain/README.md) uses a separate image for compatibility testing.
 
----
-
-## High-Level System Diagram
-
-```text
-+-----------------------------------------------------------------------------+
-|                            Userspace Applications                           |
-|  Vanilla Desktop: [shell] [terminal] [filemgr] [notepad] [calc] [taskmgr]   |
-|                   [settings] [devtools] [supervisord] [registryd/clip/notif]|
-|  Coreutils/Tools: [ls] [cat] [grep] [ps] [tsh] [fdisk] [mkfs.*] [installer] |
-|  Ports:           [doom] [lua/luac 5.4.7] [tcc]                             |
-+-----------------------------------------------------------------------------+
-                                      |
-                                      | tsukasa-libc (x86_64 SYSCALL/SYSRET)
-                                      v
-+-----------------------------------------------------------------------------+
-|                           Kernel Syscall Gateway                            |
-|  Flat POSIX Table (syscall/syscall_table.c) + Domain Dispatch (syscall.c)   |
-|  Mandatory vmm_validate_user_ptr() check, interruptible sti dispatch        |
-+-----------------------------------------------------------------------------+
-           |                          |                          |
-           v                          v                          v
-+--------------------+    +------------------------+    +---------------------+
-| Process & Sched    |    | VFS & Page Cache       |    | IPC & Subsystems    |
-| - 256-band Sched   |    | - Locked VFS + dcache  |    | - AF_UNIX Sockets   |
-| - int 0x40 Yield   |    | - Bounded LRU Cache    |    | - Shared Mem (SHM)  |
-| - Wait/Work Queues |    | - tmpfs, ext4, FAT32   |    | - VFS Pipes & TTY   |
-| - Signals & Futex  |    | - DevFS, ProcFS, SysFS |    | - Net (lwIP 2.x)    |
-+--------------------+    +------------------------+    +---------------------+
-           |                          |                          |
-           +--------------------------+--------------------------+
-                                      v
-+-----------------------------------------------------------------------------+
-|                      Memory & Hardware Drivers (x86_64)                     |
-|  PMM Bitmap | 4-Level VMM + HHDM + PAT WC | TLSF Heap + SLAB | GPT + MBR    |
-|  ACPI/MADT/MCFG | IOAPIC/LAPIC/PIC | PCIe ECAM + MSI-X | PIT/RTC            |
-|  AHCI SATA | VirtIO-blk | NVMe | ATA PIO | E1000 | VirtIO-net | PS/2 | UART |
-+-----------------------------------------------------------------------------+
-                                      |
-                                      v
-+-----------------------------------------------------------------------------+
-|                    Bootloader: Limine v8 (BIOS & UEFI)                      |
-|               Loads tsukasa_x64.elf + initrd.tar.lz4 in Long Mode           |
-+-----------------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    A[Limine · BIOS or UEFI] --> K[Kernel]
+    K --> V[Mount root filesystem]
+    V --> I["/bin/init"]
+    I --> S[Service supervisor]
+    I --> D[Vanilla display server]
+    I --> U[Desktop applications]
+    S --> H[Shell and desktop services]
+    U <-->|Unix sockets and shared memory| D
+    H <-->|Unix sockets and shared memory| D
+    D --> F["/dev/fb0"]
+    E["/dev/input/events"] --> D
 ```
 
----
+## From firmware to PID 1
 
-## Kernel Initialization Sequence (`arch/x86_64/kernel_main.c`)
+1. Limine supplies the memory map, higher-half direct map, framebuffer and boot information. [Kernel startup](../arch/x86_64/kernel_main.c) brings up serial output, physical and virtual memory, the heap, descriptor tables and interrupt controllers.
+2. [SMP startup](../sys/smp.c) prepares per-CPU state. Secondary CPUs wait for scheduler initialization before starting local timers. The kernel uses ACPI and PCI discovery to locate platform devices.
+3. The [VFS](../fs/vfs.c) mounts the selected root. Live boot unpacks an LZ4-compressed USTAR archive into tmpfs. An installed system can select an ext4 partition by device or PARTUUID. A FAT32 EFI system partition carries boot files.
+4. Normal startup launches [/bin/init](../user/apps/init.c). The supervisor reads the [services configuration](../vanilla/supervisor/services.conf). Network initialization proceeds in a background task. Guest tests select a separate test driver through QEMU firmware configuration.
 
-1. `serial_init()`: Early COM1 diagnostic UART (`0x3F8`, `115200 8N1`) and kernel cmdline log flags.
-2. `vmm_x64_init(hhdm_offset)`: Registers the Limine Higher-Half Direct Map (HHDM).
-3. `pmm_init(boot_info)`: Parses the Limine memory map, builds the 4 KiB frame bitmap, and reserves low memory, kernel sections, and boot modules.
-4. `heap_init()`: Initializes the TLSF kernel heap and SLAB caches.
-5. `gdt_init_x64()`, `idt_init_x64()`, `gdbstub_init()`, `lapic_init()`, `smp_init()`: Configures Ring 0/3 GDT descriptors, per-CPU TSS (`RSP0` and `IST1` for `#DF`/`#NMI`), 256-vector IDT, optional COM2 GDB stub, Local APIC, and AP startup (`work_queue_drain_loop()`).
-6. `acpi_init(boot_info)`: Parses RSDP, `RSDT`/`XSDT`, `MADT`, `FADT` (`PM1a` shutdown), and `MCFG`.
-7. `fb_init(boot_info)` + `vmm_map_wc_region()`: Maps the 32bpp linear framebuffer with PAT Write-Combining (`MMU_FLAG_WC`).
-8. `rtc_init()`, `pic_init()`, `ioapic_init()`, `pit_init(100)`, `pci_init()`, `network_init()`: Sets up CMOS clock, multi-IOAPIC routing + PIC masking, 100 Hz PIT tick, PCI/PCIe ECAM enumeration, and NIC driver probing (Intel E1000, VirtIO-net).
-9. `vfs_init(boot_info)`: Initializes LRU page cache, dcache, `flock`, synthetic filesystems (`devfs`, `procfs`, `sysfs`, `bootfs`), probes AHCI/VirtIO-blk/NVMe (with ATA fallback) and GPT/MBR partitions, mounts either persistent `ext4` root (`root=/dev/*` or `root=PARTUUID=*`) + `/boot` ESP or live `tmpfs` unpacked from `initrd.tar.lz4`, plus `/tmp`, `/var/run`, `/mnt/*`, `/disk`, `/dev`, `/proc`, `/sys`.
-10. `ps2mouse_init()`, `process_init()`, `tty_init()`, `user_apps_register_all()`: Initializes unified input event queue (`/dev/input/events`), PCBs/scheduler, and built-in fallbacks.
-11. Spawns PID 1 (`/bin/init`, launching `/bin/vsrv`, `/bin/supervisord`, `shell`, apps, or `/bin/TESTDRV.ELF` under `opt/org.tsukasa.test=1`), spawns `net-bootstrap`, optionally runs `syscall_table_run_selftests()` (`opt/org.tsukasa.selftest=1`), enables interrupts, and starts the preemptive scheduler.
+## Processes, threads and clocks
 
----
+[Process management](../proc/process.c) supports native spawn, copy-on-write fork, execve and clone threads. The [ELF64 loader](../loader/elf64.c) handles regular executables, PIE, interpreter paths and initial argument and environment data. Loading an interpreter requires the corresponding files in the guest.
 
-## Virtual Address Space Layout (`x86_64`)
+Each CPU has priority queues and can take eligible work from another CPU. A shared scheduler lock protects state transitions. A switch changes the current task before the interrupt return path finishes releasing the old stack. Child reaping checks that the old task has left the CPU. Signals, SIGCHLD, wait queues, blocking pipes and futexes coordinate processes and threads.
 
-| Virtual Range | Region | Access |
-| :--- | :--- | :--- |
-| `0x0000_0000_0040_0000`+ | Default Ring-3 ELF load base, data, heap, mmap/SHM | User (R/W/X as mapped) |
-| `0x0000_7FFF_F000_0000` (top) | Default Ring-3 user stack (8 MiB) | User (RW-) |
-| `0xFFFF_8000_0000_0000`+ | Higher-Half Direct Map (HHDM) | Supervisor (RW-) |
-| `0xFFFF_FFFF_8000_0000`+ | Kernel `.text`, `.rodata`, `.data`, `.bss` | Supervisor (R-X / RW-) |
-| `0xFFFF_FFFF_9000_0000`+ | Kernel dynamic heap / virtual pools | Supervisor (RW-) |
-| `0xFFFF_FFFF_F000_0000`+ | MMIO & PAT Write-Combining framebuffer mappings | Supervisor (Device / WC) |
+The kernel uses local APIC timers for scheduling and supports HPET and TSC timekeeping. Voluntary yield uses a separate interrupt vector. Applications can wait for timer descriptors through polling. PTYs, termios and process groups support terminal job control.
 
----
+## Memory and isolation
 
-## Project Vanilla Display & Service Architecture
+- The [physical allocator](../mm/pmm.c) splits and coalesces blocks of 4 KiB frames in memory zones. TLSF and slab caches serve kernel allocations.
+- The [virtual memory manager](../mm/vmm_x64.c) manages four-level page tables, shared higher-half kernel mappings, page permissions and validation of user ranges. User mappings include anonymous memory, file-backed pages, shared memory and copy-on-write pages.
+- The loader reserves up to 8 MiB for a user stack ending at `0x00007fffffff0000`. It initially maps four pages. The higher-half direct map offset comes from the bootloader.
+- The [syscall table](../syscall/syscall_table.c) mixes Linux-compatible operations with native interfaces. Check each structure layout and flag set before porting software. See [security boundaries](../SECURITY.md).
 
-```text
-+-------------------------------------------------------------------+
-| /bin/init (PID 1)                                                 |
-|  |-- /bin/vsrv         -> owns /dev/fb0 (PAT WC) & /dev/input/*   |
-|  |                        serves /tmp/vanilla.sock + SHM surfaces |
-|  |-- /bin/supervisord  -> reads /etc/services.conf:               |
-|  |     |-- /bin/registryd.elf                                     |
-|  |     |-- /bin/clipboardd.elf                                    |
-|  |     |-- /bin/notifyd.elf                                       |
-|  |     `-- /bin/shell.elf (statusbar, dock, launcher, menus)      |
-|  `-- User Apps: terminal (with tsh), filemgr, notepad, calc,      |
-|                 taskmgr, settings, devtools                       |
-+-------------------------------------------------------------------+
-```
+## Files and devices
 
-For deeper subsystem documentation, see the [Project Tsukasa GitHub Wiki](https://github.com/enafrosty/Tsukasa/wiki) and [docs/AUTOMATED_TESTING.md](AUTOMATED_TESTING.md).
+File descriptors refer to open files. A live directory descriptor can anchor `openat` and `newfstatat` across a rename. Metadata and symbolic-link operations have their own flag and path rules. The [page cache](../mm/pagecache.c) supports file-backed I/O. The tree includes tmpfs, ext4 via lwext4, FAT32, device and process filesystems.
+
+ATA, AHCI, VirtIO block and NVMe expose disks through the block layer. [Storage tests](AUTOMATED_TESTING.md) distinguish controller discovery from writes, installation, reboot persistence and host filesystem checks.
+
+## A Vanilla frame
+
+An application uses [libvanilla](../vanilla/libvanilla/) to communicate over `/tmp/vanilla.sock` and share surfaces with the [server](../vanilla/server/). The window manager processes input, focus and geometry. Configure acknowledgements coordinate surface changes. The compositor tracks damaged regions and uses the SSE2 blitter to update the framebuffer. PAT write combining accelerates framebuffer access on supported configurations.
+
+The shell draws the panel, dock and launcher. Registry, clipboard and notification services run as separate processes. The SDL2 host emulator exercises rendering outside the OS. Guest testing also exercises device access, shared memory and IPC.
+
+## Networking
+
+The [network stack](../net/) integrates lwIP with drivers including E1000 and VirtIO-net. IP tools use the native network-call interface. The standard socket entry point currently accepts Unix-domain sockets. Programs expecting standard Internet sockets need additional porting work.

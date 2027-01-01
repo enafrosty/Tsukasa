@@ -1,4 +1,4 @@
-# Building the Tsukasa cross-compiler bootstrap
+# Tsukasa cross-compiler and hosted runtime
 
 This package compiles and links x86_64 ELF objects for ABI development. Its
 default sysroot contains placeholder libc and libm functions. They can return
@@ -46,16 +46,16 @@ make hosted-check HOSTED_PREFIX=/path/to/x86_64-tsukasa
 
 This builds a separate image in `build/hosted` and runs the regression
 suite plus dynamically linked C, C++ exception and thread and shared-library probes.
-The libc program checks environment variables, decimal formatting,
+The libc program checks directory-relative openat, symbolic link contents, environment variables, decimal formatting,
 dlopen, directory enumeration, realpath, terminal settings and pthread
 synchronization with thread-local errno. Inspect `build/hosted/guest.log`
 for individual results. The test requires QEMU and qemu-img.
 
-## What verification covers
+## What the compiler-only verification covers
 
-The checks trace C11 and C++17 headers, link C17 and C++20 programs,
+The `--verify` and `verify_toolchain.sh` checks trace C11 and C++17 headers, link C17 and C++20 programs,
 inspect PIE and shared library metadata, and exercise archive and strip
-tools. The C++ probe uses containers and exceptions. The tests do not
+tools. The C++ probe uses containers and exceptions. These compiler-only tests do not
 execute the binaries, validate TLS at runtime or establish libc conformance.
 
 ## Testing an external mlibc sysroot
@@ -79,3 +79,13 @@ and disables Meson downloads. It installs the interpreter at `/usr/lib/ld.so`
 with a relative symlink at `/lib/ld.so`. libc++ localization is unavailable
 with this configuration because mlibc 6.3 lacks the required message catalogs.
 Keep this sysroot separate from the default OS image.
+
+To run the guest tests with the archive built above, extract it into a fresh directory.
+
+```sh
+runtime=$(mktemp -d)
+tar -C "$runtime" -xf /tmp/tsukasa-mlibc.tar.xz
+make hosted-check HOSTED_PREFIX="$runtime/x86_64-tsukasa"
+```
+
+The default ISO still uses tsukasa-libc. The hosted tests exercise a subset of the Linux ABI. Directory-relative openat uses the live descriptor. For nonempty relative paths, newfstatat and readlinkat currently support AT_FDCWD but cannot resolve an arbitrary directory descriptor. See the [roadmap](../ROADMAP.md).

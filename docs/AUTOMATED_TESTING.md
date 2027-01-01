@@ -5,15 +5,30 @@ Project Tsukasa provides a headless QEMU test automation framework under `script
 ## Prerequisites
 
 - `qemu-system-x86_64` and `qemu-img`
+- A host C compiler (`gcc` by default, or set `CC`) for native tests
 - `python3` (standard library only; PNG encoding uses `zlib` and `struct`)
+- `make` and the complete project build toolchain to build the ISO (`make iso-x86_64`)
+- `timeout` for the shell-based guest and boot runners
 - Optional host filesystem validators: `e2fsck` (`e2fsprogs`) and `fsck.fat` (`dosfstools`)
 - Optional UEFI firmware for `--firmware uefi`: OVMF (`OVMF_CODE.fd` and `OVMF_VARS.fd` in `/usr/share/edk2/ovmf/` or `/usr/share/OVMF/`)
 
-Build the bootable ISO before running guest tests:
+## Choose a test
 
-```bash
-make -j$(nproc) iso-x86_64
-```
+Use a clean checkout. The boot and guest scripts create a scratch `disk.img`. Store persistent images elsewhere. Run suites sequentially if they share output paths, Unix sockets or temporary host build directories.
+
+| Goal | Command |
+|---|---|
+| Host tests alone | `bash scripts/test/run-host-tests.sh` |
+| Host and guest regression suites | `make check` |
+| Build the standard ISO | `make -j4 iso-x86_64` |
+| Kernel self-tests on that ISO | `bash scripts/ci/boot-test.sh tsukasa.iso boot.log` |
+| Exercise disposable ext4 and FAT32 disks and run host filesystem checks | `bash scripts/test/run-paired-storage-tests.sh tsukasa.iso` |
+| Build and run the endurance driver | `TSUKASA_ENDURANCE=1 bash scripts/test/run-guest-tests.sh` |
+| Run hosted C and C++ probes | `make hosted-check HOSTED_PREFIX=/path/to/x86_64-tsukasa` |
+
+The root `make check` requires both QEMU executables and fails before running tests if either is missing. It builds a guest image, runs tests and summarizes `test-host.log` and `test-guest.log`. Inspect the counts and the guest completion marker. A zero QEMU exit alone does not establish success. Rebuild the standard ISO after endurance work. The [hosted suite](../toolchain/README.md) requires an external runtime and writes to `build/hosted/`.
+
+Build the standard ISO before using the visual or storage harnesses. Additional QMP scenarios cover [desktop stress](../scripts/test/test-desktop-stress.py), [file transfers](../scripts/test/test-desktop-transfer.py) and [service restart](../scripts/test/test-service-restart.py). Run each script with `--help` for available parameters.
 
 ## 1. Core Harness (`scripts/test/qemu_harness.py`)
 
@@ -45,15 +60,7 @@ make -j$(nproc) iso-x86_64
 
 ### CLI Examples
 
-Boot check with milestone verification:
-
-```bash
-python3 scripts/test/qemu_harness.py \
-  --action boot-check \
-  --iso tsukasa.iso \
-  --check-milestones scripts/ci/boot-milestones.txt \
-  --out-dir tmp-boot-check
-```
+Use the boot smoke script above for the self-test milestones. For a normal desktop session, use the following command.
 
 Focus Terminal, type a command, wait for serial output, and capture a screenshot:
 
@@ -118,7 +125,7 @@ python3 scripts/test/test-storage-matrix.py --iso tsukasa.iso --mode full --gues
 
 Automates the full install and reboot lifecycle:
 
-1. Boots the live ISO with a fresh 256 MiB raw disk image and runs the installer via QMP `send_text` (`--install-cmd`, default `"/bin/install hda ERASE"`), then powers off.
+1. Boots the live ISO with a fresh 256 MiB raw disk image and runs the installer via QMP `send_text` (`--install-cmd`, default IDE target `/bin/installer --auto /dev/hda --yes --no-reboot`), then powers off.
 2. Boots directly from `disk.img` without `-cdrom` under SeaBIOS (`--firmware bios`), creates and verifies `/root/persist.txt`, then powers off.
 3. Reboots directly from `disk.img` without `-cdrom` under both SeaBIOS (`bios`) and UEFI OVMF (`uefi`), confirming the marker survives.
 4. Parses MBR/GPT partition tables on `disk.img` and runs host `e2fsck -fn` / `fsck.fat -n` on extracted partitions.
@@ -129,4 +136,4 @@ Example:
 python3 scripts/test/test-installer-e2e.py --iso tsukasa.iso --out-dir tmp-e2e
 ```
 
-Pass `--skip-uefi` for SeaBIOS-only targets or `--install-cmd "/bin/installer --auto"` to override the installer invocation.
+Pass `--skip-uefi` for SeaBIOS-only tests. Use a fresh output directory. The installer repartitions the selected disk.
