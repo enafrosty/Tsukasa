@@ -1,5 +1,6 @@
 <div align="center">
-
+![logo](https://i.imgur.com/wLbsOuT.png)
+  
 # Project Tsukasa
 
 **An experimental x86_64 operating system with its own graphical desktop**
